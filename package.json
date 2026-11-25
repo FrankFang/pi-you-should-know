@@ -1,0 +1,10 @@
+{
+  "name": "pi-you-should-know",
+  "version": "0.1.0",
+  "description": "A side observer for pi: every few turns it flags one thing about your session you probably don't know yet.",
+  "keywords": ["pi-package"],
+  "license": "MIT",
+  "pi": {
+    "extensions": ["./extensions/you-should-know.ts"]
+  }
+}
