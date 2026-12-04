@@ -19,7 +19,7 @@
 
 import { uuidv7 } from "@earendil-works/pi-ai";
 import { getAgentDir, getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Text } from "@earendil-works/pi-tui";
+import { Box, Container, Markdown, Text, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -169,6 +169,50 @@ async function ask(ctx: ExtensionContext, system: string, user: string, signal?:
 		.join("\n");
 }
 
+// ---------- bordered container ----------
+
+/** Draws a full box-drawing border (all four sides) around padded child content. */
+class BorderedBox implements Component {
+	private inner: Box;
+	private cache: { width: number; lines: string[] } | null = null;
+
+	constructor(
+		children: Component[],
+		private color: (text: string) => string,
+		paddingX = 1,
+		paddingY = 0,
+	) {
+		this.inner = new Box(paddingX, paddingY);
+		for (const c of children) this.inner.addChild(c);
+	}
+
+	invalidate(): void {
+		this.cache = null;
+		this.inner.invalidate();
+	}
+
+	render(width: number): string[] {
+		if (this.cache?.width === width) return this.cache.lines;
+		const b = this.color;
+		if (width < 4) {
+			const lines = [...this.inner.render(width)];
+			this.cache = { width, lines };
+			return lines;
+		}
+		const innerWidth = width - 2;
+		const childLines = this.inner.render(innerWidth);
+		const lines: string[] = [];
+		lines.push(b("┌" + "─".repeat(innerWidth) + "┐"));
+		for (const line of childLines) {
+			const pad = " ".repeat(Math.max(0, innerWidth - visibleWidth(line)));
+			lines.push(b("│") + line + pad + b("│"));
+		}
+		lines.push(b("└" + "─".repeat(innerWidth) + "┘"));
+		this.cache = { width, lines };
+		return lines;
+	}
+}
+
 // ---------- extension ----------
 
 export default function (pi: ExtensionAPI) {
@@ -195,7 +239,7 @@ export default function (pi: ExtensionAPI) {
 			box.addChild(new Text(theme.fg("accent", theme.bold(`💡 You should know${c.title ? ": " + c.title : ""}`)), 1, 0));
 			box.addChild(new Markdown(c.body, 1, 0, getMarkdownTheme()));
 			box.addChild(new Text(theme.fg("dim", "/ysk simpler · /ysk more · /ysk known · /ysk dismiss"), 1, 0));
-			return box;
+			return new BorderedBox([box], (t: string) => theme.fg("accent", t), 1, 0);
 		});
 	};
 
@@ -203,7 +247,6 @@ export default function (pi: ExtensionAPI) {
 		card = c;
 		promptsSinceShown = 0;
 		render(ctx);
-		if (c) pi.appendEntry("you-should-know", c);
 	};
 
 	const check = async (ctx: ExtensionContext, manual: boolean) => {
@@ -254,15 +297,6 @@ export default function (pi: ExtensionAPI) {
 			if (ctx.hasUI) ctx.ui.notify(`You should know failed: ${e?.message ?? e}`, "warning");
 		}
 	};
-
-	// Show the card inside the transcript too, so it is not lost when the widget clears.
-	pi.registerEntryRenderer("you-should-know", (entry: any, _opts: any, theme: any) => {
-		const d = entry.data as Card;
-		const box = new Container();
-		box.addChild(new Text(theme.fg("accent", `💡 ${d.title || "You should know"}`), 1, 0));
-		box.addChild(new Markdown(d.body, 1, 0, getMarkdownTheme()));
-		return box;
-	});
 
 	pi.on("session_start", async (_e, ctx) => {
 		lastCtx = ctx;
