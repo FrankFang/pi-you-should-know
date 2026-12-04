@@ -1,6 +1,6 @@
 # pi-you-should-know
 
-A side observer for [pi](https://github.com/badlogic/pi-mono). Every few turns it asks a model, in the background, whether there is **one thing about this session you probably do not understand** — and shows it as a bordered card floating above the editor:
+A side observer for [pi](https://github.com/earendil-works/pi). Every few turns it asks a model, in the background, whether there is **one thing about this session you probably do not understand** — and shows it as a bordered card floating above the editor:
 
 ```
 ┌──────────────────────────────────────────────────────────┐
