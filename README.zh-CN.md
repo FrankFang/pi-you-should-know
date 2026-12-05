@@ -37,12 +37,10 @@
 ```
 帮我安装 git:github.com/FrankFang/pi-you-should-know 这个 pi 包：运行
 `pi install git:github.com/FrankFang/pi-you-should-know`，需要的话 reload，
-然后用 `pi list` 确认装上了。装完再把 PI_YSK_MODEL 设成我会话模型
-同一个 provider 下最便宜的模型（看一下 `/model`）；如果当前模型
-已经最便宜就保持默认。
+然后用 `pi list` 确认装上了。
 ```
 
-agent 会自己跑安装命令、reload，并顺手帮你挑一个合适的观察员模型。
+agent 会自己跑安装命令、reload 并确认安装成功。
 
 **隐私提醒**：观察员会收到**整段会话 transcript**——代码、工具输出、以及滚动过的一切内容——所以观察员模型要选你本来就信得过的 provider。默认值（跟随会话模型）保证内容只留在同一个 provider；如果把 `PI_YSK_MODEL` 指向**别的 provider**，transcript 也会一并流到那家服务商。
 

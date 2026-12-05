@@ -38,12 +38,10 @@ Don't run anything yourself — **paste this prompt into pi** and let the agent 
 ```
 Install the pi package at git:github.com/FrankFang/pi-you-should-know with
 `pi install git:github.com/FrankFang/pi-you-should-know`, then reload if
-needed and confirm it shows up via `pi list`. After that, set PI_YSK_MODEL
-to the cheapest model I have configured on the SAME provider as my session
-model (check `/model`) — leave it unset if that is already the cheapest.
+needed and confirm it shows up via `pi list`.
 ```
 
-The agent will run the install command, reload, and pick a sane observer model for you.
+The agent will run the install command, reload, and confirm it is installed.
 
 **Privacy note:** the observer receives your **entire session transcript** — code, tool output, and whatever else scrolled by — so choose an observer model whose provider you already trust with session content. The default (your session model) keeps everything on one provider; pointing `PI_YSK_MODEL` at a *different* provider sends the transcript to that provider too.
 
