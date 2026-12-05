@@ -37,7 +37,7 @@ Don't run anything yourself — **paste this prompt into pi** and let the agent 
 
 ```
 Install the pi package at git:github.com/FrankFang/pi-you-should-know with
-`pi install git:github.com/FrankFang/pi-you-should-know`, then reload if
+`pi install git:github.com/FrankFang/pi-you-should-know@v0.0.3`, then reload if
 needed and confirm it shows up via `pi list`.
 ```
 
@@ -49,8 +49,8 @@ The agent will run the install command, reload, and confirm it is installed.
 <summary>Or install manually</summary>
 
 ```bash
-pi install git:github.com/FrankFang/pi-you-should-know   # install
-pi -e git:github.com/FrankFang/pi-you-should-know        # try once without installing
+pi install git:github.com/FrankFang/pi-you-should-know@v0.0.3   # install (pinned)
+pi -e git:github.com/FrankFang/pi-you-should-know              # try once without installing
 ```
 
 Or drop `extensions/you-should-know.ts` into `~/.pi/agent/extensions/`.

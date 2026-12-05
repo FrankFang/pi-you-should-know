@@ -36,7 +36,7 @@
 
 ```
 帮我安装 git:github.com/FrankFang/pi-you-should-know 这个 pi 包：运行
-`pi install git:github.com/FrankFang/pi-you-should-know`，需要的话 reload，
+`pi install git:github.com/FrankFang/pi-you-should-know@v0.0.3`，需要的话 reload，
 然后用 `pi list` 确认装上了。
 ```
 
@@ -48,8 +48,8 @@ agent 会自己跑安装命令、reload 并确认安装成功。
 <summary>或者手动安装</summary>
 
 ```bash
-pi install git:github.com/FrankFang/pi-you-should-know   # 安装
-pi -e git:github.com/FrankFang/pi-you-should-know        # 只试一次，不常驻
+pi install git:github.com/FrankFang/pi-you-should-know@v0.0.3   # 安装（固定版本）
+pi -e git:github.com/FrankFang/pi-you-should-know              # 只试一次，不常驻
 ```
 
 或者直接把 `extensions/you-should-know.ts` 复制到 `~/.pi/agent/extensions/`。
