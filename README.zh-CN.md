@@ -65,7 +65,7 @@ pi -e git:github.com/FrankFang/pi-you-should-know
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|
-| `PI_YSK_MODEL` | 当前模型 | 观察员用的模型，格式 `provider/modelId`——建议指向一个便宜/快的模型 |
+| `PI_YSK_MODEL` | 当前模型 | 观察员用的模型，格式 `provider/modelId`。默认跟随会话模型——**建议显式指向你在 pi 里配置过的最便宜/最快的模型**（运行 `/model` 查看列表，照抄其中的 `provider/id`） |
 | `PI_YSK_EVERY` | `5` | 距上次检查至少经过 N 轮对话才自动检查一次 |
 | `PI_YSK_DEBUG` | 关 | 设为 `1` 后每次检查都会弹通知 |
 

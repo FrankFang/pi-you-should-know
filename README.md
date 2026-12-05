@@ -66,7 +66,7 @@ Environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PI_YSK_MODEL` | current model | `provider/modelId` for the observer — point it at a cheap/fast model if you like |
+| `PI_YSK_MODEL` | current model | `provider/modelId` for the observer. Defaults to your session model — **recommended: point it at the cheapest/fastest model you have configured in pi** (run `/model` to see your list, copy the `provider/id` shown there) |
 | `PI_YSK_EVERY` | `5` | automatic check once at least N turns have passed since the last check |
 | `PI_YSK_DEBUG` | off | `1` to get a notification about every check |
 
