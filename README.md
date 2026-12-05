@@ -33,19 +33,30 @@ It will not pick trivia, style nits, generic best practice, or things you clearl
 
 Requires pi **1.7.0 or newer** (the card's mouse support uses `MouseRegion`, `setEditorText`, and widget `dispose()`, all verified against 1.7.0/1.8.0).
 
-```bash
-pi install git:github.com/FrankFang/pi-you-should-know
+Don't run anything yourself — **paste this prompt into pi** and let the agent install it for you:
+
+```
+Install the pi package at git:github.com/FrankFang/pi-you-should-know with
+`pi install git:github.com/FrankFang/pi-you-should-know`, then reload if
+needed and confirm it shows up via `pi list`. After that, set PI_YSK_MODEL
+to the cheapest/fastest model I have configured (check `/model`).
 ```
 
-Or try it once without installing:
+The agent will run the install command, reload, and pick a sane observer model for you.
+
+<details>
+<summary>Or install manually</summary>
 
 ```bash
-pi -e git:github.com/FrankFang/pi-you-should-know
+pi install git:github.com/FrankFang/pi-you-should-know   # install
+pi -e git:github.com/FrankFang/pi-you-should-know        # try once without installing
 ```
 
 Or drop `extensions/you-should-know.ts` into `~/.pi/agent/extensions/`.
 
 Manage it afterwards with the usual package commands: `pi list` shows installed packages, `pi update` re-fetches the git source, `pi remove git:github.com/FrankFang/pi-you-should-know` uninstalls.
+
+</details>
 
 ## Commands
 

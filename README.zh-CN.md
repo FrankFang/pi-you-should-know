@@ -32,19 +32,30 @@
 
 要求 pi **1.7.0 或更新**（卡片的鼠标交互依赖 `MouseRegion`、`setEditorText` 和 widget 的 `dispose()`，已在 1.7.0/1.8.0 上验证）。
 
-```bash
-pi install git:github.com/FrankFang/pi-you-should-know
+不需要自己动手——**把下面这段话贴进 pi**，让 agent 帮你装：
+
+```
+帮我安装 git:github.com/FrankFang/pi-you-should-know 这个 pi 包：运行
+`pi install git:github.com/FrankFang/pi-you-should-know`，需要的话 reload，
+然后用 `pi list` 确认装上了。装完再把 PI_YSK_MODEL 设成我配置过的
+最便宜/最快的模型（看一下 `/model`）。
 ```
 
-只想试一次、不常驻安装：
+agent 会自己跑安装命令、reload，并顺手帮你挑一个合适的观察员模型。
+
+<details>
+<summary>或者手动安装</summary>
 
 ```bash
-pi -e git:github.com/FrankFang/pi-you-should-know
+pi install git:github.com/FrankFang/pi-you-should-know   # 安装
+pi -e git:github.com/FrankFang/pi-you-should-know        # 只试一次，不常驻
 ```
 
 或者直接把 `extensions/you-should-know.ts` 复制到 `~/.pi/agent/extensions/`。
 
 之后用常规的包管理命令维护：`pi list` 查看已安装包，`pi update` 重新拉取 git 源，`pi remove git:github.com/FrankFang/pi-you-should-know` 卸载。
+
+</details>
 
 ## 命令
 
