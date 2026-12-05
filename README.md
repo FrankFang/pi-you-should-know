@@ -95,6 +95,10 @@ The enabled flag and the list of topics you marked as known persist in `~/.pi/ag
 - **Non-blocking**: the model call is fire-and-forget after the agent settles; it never delays your next prompt. The in-flight check is aborted on session shutdown.
 - **Transcript-aware**: the observer reads the current session branch (tool results truncated), asks for JSON, and stays silent unless it can ground the observation in the transcript.
 
+## Development
+
+Work happens on the **`dev` branch** — `main` is what installs without a ref track (pi auto-updates on every start/`/reload`), so keep it always installable. Merge `dev` → `main` only after verifying the build, then bump `version`, tag `vX.Y.Z`, and push. Full checklist lives in `AGENTS.md` (pi auto-loads it as a project context file).
+
 ## License
 
 MIT

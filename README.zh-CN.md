@@ -94,6 +94,10 @@ pi -e git:github.com/FrankFang/pi-you-should-know               # 只试一次�
 - **非阻塞**：模型调用在 agent 回合结束后 fire-and-forget，绝不拖慢你的下一次输入。会话关闭时进行中的检查会被中止。
 - **感知上下文**：观察员读取当前会话分支（工具结果会截断），要求返回 JSON，无法落到上下文里时保持沉默。
 
+## 开发
+
+开发在 **`dev` 分支**上进行——不带 ref 的安装跟踪的是 `main`（pi 每次启动/`/reload` 自动更新），所以 main 必须永远保持可安装状态。确认构建没问题后再把 `dev` merge 进 `main`，然后升 `version`、打 `vX.Y.Z` tag、推送。完整 checklist 见 `AGENTS.md`（pi 会把它作为项目 context file 自动加载）。
+
 ## 许可证
 
 MIT
