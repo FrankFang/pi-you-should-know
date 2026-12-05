@@ -36,9 +36,11 @@
 
 ```
 帮我安装 git:github.com/FrankFang/pi-you-should-know 这个 pi 包：运行
-`pi install git:github.com/FrankFang/pi-you-should-know@v0.0.3`，需要的话 reload，
+`pi install git:github.com/FrankFang/pi-you-should-know`，需要的话 reload，
 然后用 `pi list` 确认装上了。
 ```
+
+不带 ref 就是跟踪 `main` 分支——pi 每次启动和 `/reload` 时都会重新拉取并 reset 到远端，更新自动生效。想固定版本的话改成 `@v0.0.3` 这样的 tag。
 
 agent 会自己跑安装命令、reload 并确认安装成功。
 
@@ -48,8 +50,9 @@ agent 会自己跑安装命令、reload 并确认安装成功。
 <summary>或者手动安装</summary>
 
 ```bash
-pi install git:github.com/FrankFang/pi-you-should-know@v0.0.3   # 安装（固定版本）
-pi -e git:github.com/FrankFang/pi-you-should-know              # 只试一次，不常驻
+pi install git:github.com/FrankFang/pi-you-should-know          # 安装，跟踪 main（自动更新）
+pi install git:github.com/FrankFang/pi-you-should-know@v0.0.3   # 或固定到 tag
+pi -e git:github.com/FrankFang/pi-you-should-know               # 只试一次，不常驻
 ```
 
 或者直接把 `extensions/you-should-know.ts` 复制到 `~/.pi/agent/extensions/`。
