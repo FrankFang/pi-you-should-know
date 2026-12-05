@@ -1,5 +1,7 @@
 # pi-you-should-know
 
+[简体中文](README.zh-CN.md)
+
 A side observer for [pi](https://github.com/earendil-works/pi). Every few turns it asks a model, in the background, whether there is **one thing about this session you probably do not understand** — and shows it as a bordered card floating above the editor:
 
 ```
@@ -8,9 +10,11 @@ A side observer for [pi](https://github.com/earendil-works/pi). Every few turns 
 │  The agent retried with a different model after the      │
 │  first one timed out, so the diff you are reviewing was  │
 │  produced by a weaker model than you expect...           │
-│  /ysk simpler · /ysk more · /ysk known · /ysk dismiss    │
+│   simpler   more   chat   known   dismiss  · /ysk        │
 └──────────────────────────────────────────────────────────┘
 ```
+
+In fullscreen TUI mode the bottom row is clickable: hover highlights a button, left-click runs it (`chat` pastes the card into the editor as a quote). While `simpler`/`more` are rewriting, the row shows a spinning `re-explaining…` indicator and ignores clicks. Keyboard users can run the same actions via `/ysk` — and in regular (non-fullscreen) mode the commands are the only way, since the terminal owns the mouse.
 
 An independent reimplementation of the idea behind Claude Code's "You should know" plugin. The observer never talks to the agent and never blocks it — checks run fire-and-forget once the agent settles.
 
@@ -27,6 +31,8 @@ It will not pick trivia, style nits, generic best practice, or things you clearl
 
 ## Install
 
+Requires pi **1.7.0 or newer** (the card's mouse support uses `MouseRegion`, `setEditorText`, and widget `dispose()`, all verified against 1.7.0/1.8.0).
+
 ```bash
 pi install git:github.com/FrankFang/pi-you-should-know
 ```
@@ -39,6 +45,8 @@ pi -e git:github.com/FrankFang/pi-you-should-know
 
 Or drop `extensions/you-should-know.ts` into `~/.pi/agent/extensions/`.
 
+Manage it afterwards with the usual package commands: `pi list` shows installed packages, `pi update` re-fetches the git source, `pi remove git:github.com/FrankFang/pi-you-should-know` uninstalls.
+
 ## Commands
 
 | Command | Effect |
@@ -46,6 +54,7 @@ Or drop `extensions/you-should-know.ts` into `~/.pi/agent/extensions/`.
 | `/ysk` | check now |
 | `/ysk simpler` | re-explain the current card in simpler words |
 | `/ysk more` | re-explain with more detail and next steps |
+| `/ysk chat` | discuss the current card — hides it and pastes it into the input editor as a quote so you can add your question and send |
 | `/ysk known` | "I already know this" — hide it and never suggest the topic again |
 | `/ysk dismiss` | hide the current card |
 | `/ysk on` / `/ysk off` | enable / disable automatic checks |
@@ -66,6 +75,7 @@ The enabled flag and the list of topics you marked as known persist in `~/.pi/ag
 ## Design notes
 
 - **Single display**: the card appears exactly once, as a widget floating above the editor — not duplicated into the scrollable transcript.
+- **Clickable**: the action row is a mouse region with per-button hit-testing and hover highlight (`selectedBg`), implemented on top of pi-tui's mouse dispatch; every button maps 1:1 to a `/ysk` subcommand so the keyboard path never diverges.
 - **Character border**: the card is framed on all four sides with box-drawing characters (`┌ ─ │ └`), colored with your theme's accent color.
 - **Non-blocking**: the model call is fire-and-forget after the agent settles; it never delays your next prompt. The in-flight check is aborted on session shutdown.
 - **Transcript-aware**: the observer reads the current session branch (tool results truncated), asks for JSON, and stays silent unless it can ground the observation in the transcript.

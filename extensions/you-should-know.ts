@@ -7,10 +7,15 @@
 // Commands:
 //   /ysk               check now
 //   /ysk simpler|more  re-explain the current card in simpler words / more detail
+//   /ysk chat          quote the current card into the input editor so you can discuss it
 //   /ysk known         "I already know this": hide it and never suggest it again
 //   /ysk dismiss       hide the current card
 //   /ysk on|off        enable / disable automatic checks
 //   /ysk status        show settings
+//
+// In fullscreen TUI mode the card's action row is also clickable, with hover
+// highlighting. The commands above are the keyboard fallback (and the only
+// option in regular mode, where the terminal owns the mouse).
 //
 // Env:
 //   PI_YSK_MODEL=provider/modelId   model for the observer (default: current model)
@@ -19,7 +24,17 @@
 
 import { uuidv7 } from "@earendil-works/pi-ai";
 import { getAgentDir, getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Markdown, Text, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import {
+	Box,
+	Container,
+	Markdown,
+	MouseRegion,
+	Text,
+	visibleWidth,
+	type Component,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -109,12 +124,14 @@ Your only job: decide whether there is ONE thing the user should be aware of but
 
 Do NOT pick: things the user clearly already knows or discussed, trivia, style nits, generic best practice, or anything not grounded in this transcript. Silence is the right answer most of the time.
 
+IMPORTANT: always write title and body in the same language the user mainly writes in (e.g. if the user writes in Chinese, write Chinese), never default to English.
+
 Reply with JSON only, no code fence:
 {"show": false}
 or
 {"show": true, "topic": "<3-8 word stable label>", "title": "<2-7 word headline>", "body": "<markdown explanation>"}
 
-The body is for a smart reader who is switching context and remembers none of the details: one idea, plain words, at most ~120 words, say concretely why it matters and what they could do. Write title and body in the language the user mainly writes in.`;
+The body is for a smart reader who is switching context and remembers none of the details: one idea, plain words, at most ~120 words, say concretely why it matters and what they could do.`;
 
 function observerUser(transcript: string, known: string[]): string {
 	return [
@@ -129,6 +146,9 @@ const REWRITE_STYLE: Record<string, string> = {
 	simpler: "Rewrite it in simpler words, with no jargon, as if to someone outside the field.",
 	more: "Explain it in more detail: what exactly happened in the session, why it matters, and concrete next steps. Up to ~300 words.",
 };
+
+// The observer model often drifts back to English; pin the card's own language.
+const REWRITE_LANGUAGE = "Keep title and body in the SAME language as the version you previously flagged (e.g. if it was Chinese, reply in Chinese).";
 
 // ---------- model call ----------
 
@@ -191,6 +211,20 @@ class BorderedBox implements Component {
 		this.inner.invalidate();
 	}
 
+	dispose(): void {
+		disposeDeep(this.inner);
+	}
+
+	/** Translate past the border and let the inner Box dispatch to its children. */
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		const x = event.x - 1;
+		const y = event.y - 1;
+		const w = event.width - 2;
+		const h = event.height - 2;
+		if (x < 0 || y < 0 || x >= w || y >= h) return undefined;
+		return this.inner.handleMouse({ ...event, x, y, width: w, height: h });
+	}
+
 	render(width: number): string[] {
 		if (this.cache?.width === width) return this.cache.lines;
 		const b = this.color;
@@ -213,6 +247,151 @@ class BorderedBox implements Component {
 	}
 }
 
+// ---------- card actions row ----------
+
+const ACTIONS = ["simpler", "more", "chat", "known", "dismiss"] as const;
+type ActionId = (typeof ACTIONS)[number];
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]; // same braille set as pi-tui's Loader
+
+/**
+ * The widget host calls dispose() on the widget's TOP component only.
+ * Recurse through .children so timers and listeners below get cleaned up too.
+ */
+function disposeDeep(component: Component): void {
+	(component as any).dispose?.();
+	const kids = (component as any).children;
+	if (Array.isArray(kids)) for (const k of kids) disposeDeep(k);
+}
+
+/** One-line row of clickable buttons plus a dim keyboard-hint, with its own hit-testing. */
+class CardActions implements Component {
+	hovered = -1;
+	busy = false;
+	private spans: { s: number; e: number }[] = [];
+	private cache: { width: number; hovered: number; busy: boolean; frame: number; line: string } | null = null;
+	private frame = 0;
+	private timer: ReturnType<typeof setInterval> | null = null;
+
+	constructor(
+		private tui: { requestRender(): void },
+		private theme: any,
+		private onAction: (id: ActionId) => void,
+		private onChange: () => void,
+	) {}
+
+	invalidate(): void {
+		this.cache = null;
+	}
+
+	setBusy(b: boolean): void {
+		if (b === this.busy) return;
+		this.busy = b;
+		this.frame = 0;
+		if (b) {
+			this.timer = setInterval(() => {
+				this.frame = (this.frame + 1) % SPINNER_FRAMES.length;
+				this.invalidate();
+				this.onChange(); // invalidate ancestors so the new frame actually repaints
+				this.tui.requestRender();
+			}, 100);
+		} else if (this.timer) {
+			clearInterval(this.timer);
+			this.timer = null;
+		}
+		this.invalidate();
+	}
+
+	dispose(): void {
+		if (this.timer) {
+			clearInterval(this.timer);
+			this.timer = null;
+		}
+	}
+
+	hit(x: number): number {
+		return this.spans.findIndex((s) => x >= s.s && x < s.e);
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.y !== 0) return undefined;
+		if (this.busy) {
+			// In-flight rewrite: swallow clicks, keep hover tracking off.
+			if (event.type === "move" && this.hovered !== -1) {
+				this.hovered = -1;
+				this.onChange();
+				return { handled: true, render: true };
+			}
+			return { handled: true, render: false };
+		}
+		if (event.type === "move") {
+			const i = this.hit(event.x);
+			if (i === this.hovered) return { handled: true, render: false };
+			this.hovered = i;
+			this.onChange();
+			return { handled: true, render: true };
+		}
+		if ((event.type === "press" || event.type === "click") && event.button === "left") {
+			const i = this.hit(event.x);
+			if (i === -1) return { handled: true, render: false };
+			if (event.type === "click") this.onAction(ACTIONS[i]!);
+			return { handled: true };
+		}
+		return undefined;
+	}
+
+	render(width: number): string[] {
+		if (
+			this.cache &&
+			this.cache.width === width &&
+			this.cache.hovered === this.hovered &&
+			this.cache.busy === this.busy &&
+			this.cache.frame === this.frame
+		)
+			return [this.cache.line];
+		const th = this.theme;
+		this.spans = [];
+		let line = " ";
+		let x = 1;
+		let used = 1;
+		if (this.busy) {
+			const working = `${SPINNER_FRAMES[this.frame]} re-explaining…`;
+			if (x + visibleWidth(working) <= width) {
+				line += th.fg("muted", working);
+				x += visibleWidth(working) + 1;
+				used = x;
+			}
+		} else {
+			ACTIONS.forEach((id, i) => {
+				const plain = ` ${id} `;
+				const w = plain.length;
+				if (x + w > width) return; // drop buttons that would overflow; hint stays
+				this.spans.push({ s: x, e: x + w });
+				line += i === this.hovered ? th.bg("selectedBg", th.bold(plain)) : th.fg("accent", plain);
+				line += " ";
+				x += w + 1;
+				used = x;
+			});
+		}
+		if (used + 5 <= width) line += th.fg("dim", "· /ysk");
+		this.cache = { width, hovered: this.hovered, busy: this.busy, frame: this.frame, line };
+		return [line];
+	}
+}
+
+/** MouseRegion that forwards dispose() to its child subtree. */
+class DisposableMouseRegion extends MouseRegion {
+	private ownedChild: Component;
+
+	constructor(child: Component, onMouse: (event: TuiMouseEvent) => TuiMouseEventResult | undefined) {
+		super(child, onMouse);
+		this.ownedChild = child;
+	}
+
+	dispose(): void {
+		disposeDeep(this.ownedChild);
+	}
+}
+
 // ---------- extension ----------
 
 export default function (pi: ExtensionAPI) {
@@ -222,6 +401,7 @@ export default function (pi: ExtensionAPI) {
 	let turnsSinceCheck = 0;
 	let running: AbortController | null = null;
 	let lastCtx: ExtensionContext | null = null;
+	let cardBusy = false; // a rewrite (simpler/more) is in flight
 
 	const debug = (ctx: ExtensionContext, msg: string) => {
 		if (DEBUG && ctx.hasUI) ctx.ui.notify(`[ysk] ${msg}`, "info");
@@ -234,12 +414,25 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const c = card;
-		ctx.ui.setWidget(WIDGET, (_tui: any, theme: any) => {
+		ctx.ui.setWidget(WIDGET, (tui: any, theme: any) => {
+			let region!: DisposableMouseRegion;
+			const actions = new CardActions(tui, theme, (id) => runAction(ctx, id), () => region.invalidate());
+			actions.setBusy(cardBusy);
 			const box = new Container();
 			box.addChild(new Text(theme.fg("accent", theme.bold(`💡 You should know${c.title ? ": " + c.title : ""}`)), 1, 0));
 			box.addChild(new Markdown(c.body, 1, 0, getMarkdownTheme()));
-			box.addChild(new Text(theme.fg("dim", "/ysk simpler · /ysk more · /ysk known · /ysk dismiss"), 1, 0));
-			return new BorderedBox([box], (t: string) => theme.fg("accent", t), 1, 0);
+			box.addChild(actions);
+			const bordered = new BorderedBox([box], (t: string) => theme.fg("accent", t), 1, 0);
+			region = new DisposableMouseRegion(bordered, (event) => {
+				// Moving off the actions row (still inside the card) clears the highlight.
+				if (event.type === "move" && actions.hovered !== -1) {
+					actions.hovered = -1;
+					region.invalidate();
+					return { handled: true, render: true };
+				}
+				return undefined;
+			});
+			return region;
 		});
 	};
 
@@ -247,6 +440,55 @@ export default function (pi: ExtensionAPI) {
 		card = c;
 		promptsSinceShown = 0;
 		render(ctx);
+	};
+
+	/** Shared implementation for the card's clickable buttons and /ysk subcommands. */
+	const runAction = (ctx: ExtensionContext, action: ActionId) => {
+		switch (action) {
+			case "simpler":
+			case "more": {
+				if (cardBusy) {
+					if (ctx.hasUI) ctx.ui.notify("Still re-explaining…", "info");
+					return;
+				}
+				if (!card) {
+					if (ctx.hasUI) ctx.ui.notify("No card to re-explain", "info");
+					return;
+				}
+				cardBusy = true;
+				render(ctx); // swap the action row for "re-explaining…"
+				return rewrite(ctx, action).finally(() => {
+					cardBusy = false;
+					render(ctx); // restore buttons if the card is still up
+				});
+			}
+			case "chat": {
+				if (!card) {
+					if (ctx.hasUI) ctx.ui.notify("No card to discuss", "info");
+					return;
+				}
+				const c = card;
+				show(ctx, null);
+				// Drop the card into the editor as a markdown quote; the user edits/sends.
+				// setEditorText (not pasteToEditor) so the quote stays visible — paste would
+				// collapse it into a "[paste #N +M lines]" placeholder.
+				const ref = ["Tips from the you-should-know plugin:", ...(c.title ? [c.title] : []), ...c.body.split("\n")].map((l) => `> ${l}`.trimEnd()).join("\n");
+				if (ctx.hasUI) {
+					const draft = ctx.ui.getEditorText();
+					ctx.ui.setEditorText(draft.trim() ? `${ref}\n\n${draft}` : `${ref}\n\n`);
+				}
+				return;
+			}
+			case "known":
+				if (card) {
+					store.known.push(card.topic || card.title);
+					saveStore(store);
+					if (ctx.hasUI) ctx.ui.notify(`Won't suggest "${card.topic || card.title}" again`, "info");
+				}
+				return show(ctx, null);
+			case "dismiss":
+				return show(ctx, null);
+		}
 	};
 
 	const check = async (ctx: ExtensionContext, manual: boolean) => {
@@ -280,16 +522,13 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const rewrite = async (ctx: ExtensionContext, style: "simpler" | "more") => {
-		if (!card) {
-			if (ctx.hasUI) ctx.ui.notify("No card to re-explain", "info");
-			return;
-		}
 		const c = card;
+		if (!c) return;
 		try {
 			const out = await ask(
 				ctx,
 				OBSERVER_SYSTEM,
-				`${observerUser(buildTranscript(ctx), [])}\n\nYou previously flagged this to the user:\nTitle: ${c.title}\n${c.body}\n\n${REWRITE_STYLE[style]} Keep the same topic. Reply with the same JSON shape and "show": true.`,
+				`${observerUser(buildTranscript(ctx), [])}\n\nYou previously flagged this to the user:\nTitle: ${c.title}\n${c.body}\n\n${REWRITE_STYLE[style]} ${REWRITE_LANGUAGE} Keep the same topic. Reply with the same JSON shape and "show": true.`,
 			);
 			const n = parseCard(out);
 			if (n) show(ctx, { ...n, topic: c.topic });
@@ -332,7 +571,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("ysk", {
-		description: "You should know: /ysk [simpler|more|known|dismiss|on|off|status]",
+		description: "You should know: /ysk [simpler|more|chat|known|dismiss|on|off|status]",
 		handler: async (args, ctx) => {
 			const cmd = (args ?? "").trim().toLowerCase();
 			switch (cmd) {
@@ -341,16 +580,10 @@ export default function (pi: ExtensionAPI) {
 					return check(ctx, true);
 				case "simpler":
 				case "more":
-					return rewrite(ctx, cmd);
+				case "chat":
 				case "known":
-					if (card) {
-						store.known.push(card.topic || card.title);
-						saveStore(store);
-						ctx.ui.notify(`Won't suggest "${card.topic || card.title}" again`, "info");
-					}
-					return show(ctx, null);
 				case "dismiss":
-					return show(ctx, null);
+					return runAction(ctx, cmd);
 				case "on":
 				case "off":
 					store.enabled = cmd === "on";
@@ -364,7 +597,7 @@ export default function (pi: ExtensionAPI) {
 					);
 				}
 				default:
-					return ctx.ui.notify("Usage: /ysk [simpler|more|known|dismiss|on|off|status]", "warning");
+					return ctx.ui.notify("Usage: /ysk [simpler|more|chat|known|dismiss|on|off|status]", "warning");
 			}
 		},
 	});
