@@ -39,10 +39,13 @@ Don't run anything yourself — **paste this prompt into pi** and let the agent 
 Install the pi package at git:github.com/FrankFang/pi-you-should-know with
 `pi install git:github.com/FrankFang/pi-you-should-know`, then reload if
 needed and confirm it shows up via `pi list`. After that, set PI_YSK_MODEL
-to the cheapest/fastest model I have configured (check `/model`).
+to the cheapest model I have configured on the SAME provider as my session
+model (check `/model`) — leave it unset if that is already the cheapest.
 ```
 
 The agent will run the install command, reload, and pick a sane observer model for you.
+
+**Privacy note:** the observer receives your **entire session transcript** — code, tool output, and whatever else scrolled by — so choose an observer model whose provider you already trust with session content. The default (your session model) keeps everything on one provider; pointing `PI_YSK_MODEL` at a *different* provider sends the transcript to that provider too.
 
 <details>
 <summary>Or install manually</summary>
@@ -77,7 +80,7 @@ Environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PI_YSK_MODEL` | current model | `provider/modelId` for the observer. Defaults to your session model — **recommended: point it at the cheapest/fastest model you have configured in pi** (run `/model` to see your list, copy the `provider/id` shown there) |
+| `PI_YSK_MODEL` | current model | `provider/modelId` for the observer. **Prefer the same provider as your session model** — the observer sees the full transcript. The default (current model) is already safe; to save cost pick a cheaper model on the *same* provider |
 | `PI_YSK_EVERY` | `5` | automatic check once at least N turns have passed since the last check |
 | `PI_YSK_DEBUG` | off | `1` to get a notification about every check |
 

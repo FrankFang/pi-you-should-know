@@ -37,11 +37,14 @@
 ```
 帮我安装 git:github.com/FrankFang/pi-you-should-know 这个 pi 包：运行
 `pi install git:github.com/FrankFang/pi-you-should-know`，需要的话 reload，
-然后用 `pi list` 确认装上了。装完再把 PI_YSK_MODEL 设成我配置过的
-最便宜/最快的模型（看一下 `/model`）。
+然后用 `pi list` 确认装上了。装完再把 PI_YSK_MODEL 设成我会话模型
+同一个 provider 下最便宜的模型（看一下 `/model`）；如果当前模型
+已经最便宜就保持默认。
 ```
 
 agent 会自己跑安装命令、reload，并顺手帮你挑一个合适的观察员模型。
+
+**隐私提醒**：观察员会收到**整段会话 transcript**——代码、工具输出、以及滚动过的一切内容——所以观察员模型要选你本来就信得过的 provider。默认值（跟随会话模型）保证内容只留在同一个 provider；如果把 `PI_YSK_MODEL` 指向**别的 provider**，transcript 也会一并流到那家服务商。
 
 <details>
 <summary>或者手动安装</summary>
@@ -76,7 +79,7 @@ pi -e git:github.com/FrankFang/pi-you-should-know        # 只试一次，不常
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|
-| `PI_YSK_MODEL` | 当前模型 | 观察员用的模型，格式 `provider/modelId`。默认跟随会话模型——**建议显式指向你在 pi 里配置过的最便宜/最快的模型**（运行 `/model` 查看列表，照抄其中的 `provider/id`） |
+| `PI_YSK_MODEL` | 当前模型 | 观察员用的模型，格式 `provider/modelId`。**优先选与会话模型同一个 provider**——观察员看得到完整 transcript。默认值（当前模型）本身就是安全的；想省钱就选同 provider 下更便宜的模型 |
 | `PI_YSK_EVERY` | `5` | 距上次检查至少经过 N 轮对话才自动检查一次 |
 | `PI_YSK_DEBUG` | 关 | 设为 `1` 后每次检查都会弹通知 |
 
