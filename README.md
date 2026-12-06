@@ -10,11 +10,11 @@ A side observer for [pi](https://github.com/earendil-works/pi). Every few turns 
 │  The agent retried with a different model after the      │
 │  first one timed out, so the diff you are reviewing was  │
 │  produced by a weaker model than you expect...           │
-│   simpler   more   chat   known   dismiss  · /ysk        │
+│  1 simpler  2 more  3 chat  4 known  5 dismiss · /ysk    │
 └──────────────────────────────────────────────────────────┘
 ```
 
-In fullscreen TUI mode the bottom row is clickable: hover highlights a button, left-click runs it (`chat` pastes the card into the editor as a quote). While `simpler`/`more` are rewriting, the row shows a spinning `re-explaining…` indicator and ignores clicks. Keyboard users can run the same actions via `/ysk` — and in regular (non-fullscreen) mode the commands are the only way, since the terminal owns the mouse.
+In fullscreen TUI mode the bottom row is clickable: hover highlights a button, left-click runs it (`chat` pastes the card into the editor as a quote). While the input editor is **empty**, pressing `1`–`5` picks an action (the digit is consumed before it can land in your text; typing is never affected). While `simpler`/`more` are rewriting, the row shows a spinning `re-explaining…` indicator and ignores clicks. Keyboard users can run the same actions via `/ysk` — and in regular (non-fullscreen) mode the commands are the only way, since the terminal owns the mouse.
 
 An independent reimplementation of the idea behind Claude Code's "You should know" plugin. The observer never talks to the agent and never blocks it — checks run fire-and-forget once the agent settles.
 
@@ -91,6 +91,7 @@ The enabled flag and the list of topics you marked as known persist in `~/.pi/ag
 
 - **Single display**: the card appears exactly once, as a widget floating above the editor — not duplicated into the scrollable transcript.
 - **Clickable**: the action row is a mouse region with per-button hit-testing and hover highlight (`selectedBg`), implemented on top of pi-tui's mouse dispatch; every button maps 1:1 to a `/ysk` subcommand so the keyboard path never diverges.
+- **Number-key shortcuts**: `1`–`5` trigger the buttons via `ctx.ui.onTerminalInput` — intercepted before the editor and only when the editor is empty, so typing digits in a prompt is untouched.
 - **Character border**: the card is framed on all four sides with box-drawing characters (`┌ ─ │ └`), colored with your theme's accent color.
 - **Non-blocking**: the model call is fire-and-forget after the agent settles; it never delays your next prompt. The in-flight check is aborted on session shutdown.
 - **Transcript-aware**: the observer reads the current session branch (tool results truncated), asks for JSON, and stays silent unless it can ground the observation in the transcript.

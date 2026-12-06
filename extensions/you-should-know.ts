@@ -14,8 +14,10 @@
 //   /ysk status        show settings
 //
 // In fullscreen TUI mode the card's action row is also clickable, with hover
-// highlighting. The commands above are the keyboard fallback (and the only
-// option in regular mode, where the terminal owns the mouse).
+// highlighting, and digits 1-5 pick an action while the input editor is empty
+// (consumed before the editor sees them, so digits never land in your text).
+// The commands above are the keyboard fallback (and the only option in regular
+// mode, where the terminal owns the mouse).
 //
 // Env:
 //   PI_YSK_MODEL=provider/modelId   model for the observer (default: current model)
@@ -362,7 +364,7 @@ class CardActions implements Component {
 			}
 		} else {
 			ACTIONS.forEach((id, i) => {
-				const plain = ` ${id} `;
+				const plain = ` ${i + 1} ${id} `;
 				const w = plain.length;
 				if (x + w > width) return; // drop buttons that would overflow; hint stays
 				this.spans.push({ s: x, e: x + w });
@@ -402,6 +404,7 @@ export default function (pi: ExtensionAPI) {
 	let running: AbortController | null = null;
 	let lastCtx: ExtensionContext | null = null;
 	let cardBusy = false; // a rewrite (simpler/more) is in flight
+	let unsubInput: (() => void) | null = null;
 
 	const debug = (ctx: ExtensionContext, msg: string) => {
 		if (DEBUG && ctx.hasUI) ctx.ui.notify(`[ysk] ${msg}`, "info");
@@ -541,6 +544,18 @@ export default function (pi: ExtensionAPI) {
 		lastCtx = ctx;
 		card = null;
 		turnsSinceCheck = 0;
+		// Number keys pick card actions. They are consumed BEFORE the editor sees
+		// them, but only while the editor is empty — a digit typed into text
+		// always lands as text.
+		unsubInput?.();
+		unsubInput = ctx.hasUI
+			? ctx.ui.onTerminalInput((data) => {
+					if (!card || cardBusy || data.length !== 1 || data < "1" || data > "5") return undefined;
+					if (ctx.ui.getEditorText().trim() !== "") return undefined;
+					runAction(ctx, ACTIONS[data.charCodeAt(0) - 49]!);
+					return { consume: true };
+				})
+			: null;
 		render(ctx);
 	});
 
@@ -568,6 +583,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", async () => {
 		running?.abort();
+		unsubInput?.();
+		unsubInput = null;
 	});
 
 	pi.registerCommand("ysk", {

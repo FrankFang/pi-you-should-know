@@ -1,6 +1,6 @@
 {
   "name": "pi-you-should-know",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "A side observer for pi: every few turns a background model flags one thing about your session you probably don't know, in a bordered card above the editor.",
   "license": "MIT",
   "keywords": ["pi-package"],
