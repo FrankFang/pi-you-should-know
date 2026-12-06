@@ -476,9 +476,23 @@ export default function (pi: ExtensionAPI) {
 				// setEditorText (not pasteToEditor) so the quote stays visible — paste would
 				// collapse it into a "[paste #N +M lines]" placeholder.
 				const ref = ["Tips from the you-should-know plugin:", ...(c.title ? [c.title] : []), ...c.body.split("\n")].map((l) => `> ${l}`.trimEnd()).join("\n");
-				if (ctx.hasUI) {
+				// Only the real TUI editor can be filled; RPC's setEditorText is
+				// fire-and-forget (getEditorText always ""), so hasUI is not a signal.
+				if (ctx.mode !== "tui") {
+					// Like Claude's "no_composer" branch: just send it.
+					pi.sendUserMessage(`Tell me more about this:\n\n${ref}`, { deliverAs: "followUp" });
+					return;
+				}
+				try {
 					const draft = ctx.ui.getEditorText();
-					ctx.ui.setEditorText(draft.trim() ? `${ref}\n\n${draft}` : `${ref}\n\n`);
+					const next = draft.trim() ? `${ref}\n\n${draft}` : `${ref}\n\n`;
+					ctx.ui.setEditorText(next);
+					// setEditorText returns void and never throws — verify by reading back.
+					if (!ctx.ui.getEditorText().includes(ref)) {
+						ctx.ui.notify("Couldn't write the card into the editor", "warning");
+					}
+				} catch {
+					ctx.ui.notify("Couldn't write the card into the editor", "warning");
 				}
 				return;
 			}
