@@ -1,9 +1,13 @@
 # Changelog
 
+## [0.0.6] - 2026-12-07
+
+- `chat` now works outside the TUI: in RPC mode it fills the host's editor via fire-and-forget `setEditorText` (read-back is unavailable there); with no composer at all (json/print) it sends the card as a user message — matching Claude Code's "no composer" branch.
+- Editor writes are verified by reading the buffer back in TUI mode (`setEditorText` returns void and never throws), with a warning toast if the card could not be written.
+
 ## [0.0.5] - 2026-12-07
 
-- `chat` now works outside the TUI: with no real editor to fill (RPC/json/print modes), it sends the card as a user message directly — matching Claude Code's "no composer" branch.
-- Editor writes are verified by reading the buffer back (`setEditorText` returns void and never throws), with a warning toast if the card could not be written.
+- Initial chat fallbacks: send the card directly when the editor cannot be filled (superseded by 0.0.6's three-way fallback).
 
 ## [0.0.4] - 2026-12-07
 
