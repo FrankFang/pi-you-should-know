@@ -1,0 +1,29 @@
+# Changelog
+
+## [0.0.5] - 2026-12-07
+
+- `chat` now works outside the TUI: with no real editor to fill (RPC/json/print modes), it sends the card as a user message directly — matching Claude Code's "no composer" branch.
+- Editor writes are verified by reading the buffer back (`setEditorText` returns void and never throws), with a warning toast if the card could not be written.
+
+## [0.0.4] - 2026-12-07
+
+- Number-key shortcuts: while the input editor is empty, `1`–`5` trigger the card's actions, consumed before the editor sees them so digits never land in your text. Requires an empty editor — typing digits in a prompt is unaffected.
+
+## [0.0.3] - 2026-12-05
+
+- Install instructions are now a prompt to paste into pi (the agent runs `pi install` itself); manual commands moved into a collapsible section.
+- Privacy note: the observer sees the full session transcript — prefer an observer model on the same provider as your session model. Added to both READMEs and the `PI_YSK_MODEL` docs.
+- Chinese README (`README.zh-CN.md`), cross-linked from the English one.
+
+## [0.0.2] - 2026-12-05
+
+- The card's action row is clickable in fullscreen TUI mode: per-button hit-testing, hover highlight, press-then-click semantics — mapped 1:1 to `/ysk` subcommands.
+- New `chat` action: hides the card and pastes it into the input editor as a markdown quote (`> Tips from the you-should-know plugin:` + title + body) so you can discuss it — with `PI_YSK_CHILD`/command parity.
+- Busy state: while `simpler`/`more` re-explain, the action row shows an animated `re-explaining…` spinner and ignores clicks; concurrent rewrites are rejected.
+- Card language is pinned: the observer prompt now requires title/body in the user's language, and rewrites are told to keep the flagged card's language.
+
+## [0.0.1] - 2026-12-04
+
+- Initial release: a background observer flags one thing about the session you probably don't know, rendered as a bordered card above the editor.
+- `/ysk` commands: `simpler`, `more`, `known` (topic blacklist), `dismiss`, `on`/`off`, `status`.
+- Config: `PI_YSK_MODEL`, `PI_YSK_EVERY`, `PI_YSK_DEBUG`, `PI_YSK_CHILD`; state persisted in `~/.pi/agent/you-should-know.json`.
