@@ -85,6 +85,7 @@ Environment variables:
 |---|---|---|
 | `PI_YSK_MODEL` | current model | `provider/modelId` for the observer. **Prefer the same provider as your session model** — the observer sees the full transcript. The default (current model) is already safe; to save cost pick a cheaper model on the *same* provider |
 | `PI_YSK_EVERY` | `5` | automatic check once at least N turns have passed since the last check |
+| `PI_YSK_TRANSCRIPT` | `80000` | how many characters of transcript the observer receives (the tail; clamped to 4k–200k). Lower it to spend less per check |
 | `PI_YSK_DEBUG` | off | `1` to get a notification about every check |
 
 The enabled flag and the list of topics you marked as known persist in `~/.pi/agent/you-should-know.json` (capped at 200 topics). Set `PI_YSK_CHILD` to any value in child/sub-agent sessions to suppress checks there.
@@ -98,6 +99,8 @@ The enabled flag and the list of topics you marked as known persist in `~/.pi/ag
 - **Two levels**: the card is the interruption, the page is the depth. `1 more` writes a fuller version once (≤160 words, real names, one surprising edge case), keeps it with the card, and shows it as a scrollable screen with `1 understood / 2 chat / 3 not relevant / 4 not helpful / 0 dismiss`.
 - **Feedback that is used**: the four ratings are counted separately — `not relevant` also blocks that topic, `not helpful` does not, so a badly written note can come back in better words. `/ysk status` reports them.
 - **Nothing said twice**: each shown note is keyed by its topic and remembered for 30 days, so an exact repeat stays dropped across sessions while a paraphrase of the same idea still gets through.
+- **Notes are labelled when they enter the conversation.** `chat` puts the note in as a quote whose first line says the person did not write it and that it is background only — the body is model output written from transcript the extension did not author, so it must never read like something you typed. Terminal escapes and control characters are stripped and the body is capped before it goes in.
+- **Costs one cached request per check.** The observer reuses a single session id for the whole pi session (providers derive their prompt-cache key from it) and asks for short cache retention, so the system prompt is not re-billed every five turns. An automatic check whose transcript has not changed since the last one is skipped outright.
 - **Character border**: the card is framed on all four sides with box-drawing characters (`┌ ─ │ └`), colored with your theme's accent color.
 - **Non-blocking**: the model call is fire-and-forget after the agent settles; it never delays your next prompt. The in-flight check is aborted on session shutdown.
 - **Transcript-aware**: the observer reads the current session branch (tool results truncated), asks for JSON, and stays silent unless it can ground the observation in the transcript.

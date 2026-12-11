@@ -84,6 +84,7 @@ pi -e git:github.com/FrankFang/pi-you-should-know               # 只试一次�
 |---|---|---|
 | `PI_YSK_MODEL` | 当前模型 | 观察员用的模型，格式 `provider/modelId`。**优先选与会话模型同一个 provider**——观察员看得到完整 transcript。默认值（当前模型）本身就是安全的；想省钱就选同 provider 下更便宜的模型 |
 | `PI_YSK_EVERY` | `5` | 距上次检查至少经过 N 轮对话才自动检查一次 |
+| `PI_YSK_TRANSCRIPT` | `80000` | 观察员拿到的 transcript 字符数（取尾部，限制在 4k–200k）。调小它就能降低每次检查的开销 |
 | `PI_YSK_DEBUG` | 关 | 设为 `1` 后每次检查都会弹通知 |
 
 开关状态和「已知主题」黑名单持久化在 `~/.pi/agent/you-should-know.json`（最多记 200 个主题）。在子 agent 会话中设置 `PI_YSK_CHILD` 为任意值可抑制检查。
@@ -97,6 +98,8 @@ pi -e git:github.com/FrankFang/pi-you-should-know               # 只试一次�
 - **两层结构**：卡片是“打断”，页是“深度”。`1 more` 会只写一次更完整的版本（≤160 词、用真实名字、加一个会让人意外的边界情况），跟卡片存在一起，并以可滚动屏幕呈现：`1 understood / 2 chat / 3 not relevant / 4 not helpful / 0 dismiss`。
 - **会被用的反馈**：四种评价分开计数——`not relevant` 同时拉黑该主题，`not helpful` 不拉黑，所以写得不好的一条以后还能以更好的说法回来。`/ysk status` 会报告这些数字。
 - **同一件事不说两遍**：每次展示都用主题做键并记住 30 天，所以跨会话的完全相同重复会被丢掉，而同一想法的换词重提仍能进来。
+- **提示进入对话时会自带标记**：`chat` 把提示以引用形式放进对话，第一行明确写着“这并非本人所写、仅作背景信息”——因为正文是后台模型基于它未授权的 transcript 生成的，绝不能看起来像你说的话。终端转义序列和控制字符会被剥离，正文长度也会截断。
+- **每次检查只花一次缓存请求**：观察员在整个 pi 会话里复用一个 session id（provider 会用它推导 prompt cache key）并要求 short 缓存保留，所以系统提示不会每五轮重计一次费。transcript 与上次完全相同的自动检查会被直接跳过。
 - **字符边框**：卡片四边用制表符字符绘制（`┌ ─ │ └`），颜色取主题 accent 色。
 - **非阻塞**：模型调用在 agent 回合结束后 fire-and-forget，绝不拖慢你的下一次输入。会话关闭时进行中的检查会被中止。
 - **感知上下文**：观察员读取当前会话分支（工具结果会截断），要求返回 JSON，无法落到上下文里时保持沉默。
