@@ -16,7 +16,7 @@ A side observer for [pi](https://github.com/earendil-works/pi). Every few turns 
 
 In fullscreen TUI mode the bottom row is clickable: hover highlights a button, left-click runs it (`chat` pastes the card into the editor as a quote). While the input editor is **empty**, pressing the digit beside a button picks it (the digit is consumed before it can land in your text; typing is never affected). While a rewrite is in flight the row shows a spinning `re-explaining…` indicator and ignores clicks. Keyboard users can run the same actions via `/ysk` — and in regular (non-fullscreen) mode the commands are the only way, since the terminal owns the mouse.
 
-`1` opens the **explainer page**: the fuller version of the same note on a screen of its own (scroll with the arrow keys or `j`/`k`), with its own choices — `1 understood`, `2 chat`, `3 not relevant`, `4 not helpful`, `0 dismiss`. The choices are recorded separately: a note you rate *not relevant* never comes back, while one you rate *not helpful* may return in better words.
+`1` expands the note **in place** to its fuller version: the observer writes both lengths in the same reply, so expanding is a repaint with no model call, and `ctx.ui.custom()` is deliberately not used — the input editor never goes away. While expanded the row becomes the ratings row — `1 understood`, `2 chat`, `3 not relevant`, `4 not helpful`, `0 dismiss` — and Esc (or Backspace) folds it back to the short card. The ratings are recorded separately: a note you rate *not relevant* never comes back, while one you rate *not helpful* may return in better words.
 
 An independent reimplementation of the idea behind Claude Code's "You should know" plugin. The observer never talks to the agent and never blocks it — checks run fire-and-forget once the agent settles.
 
@@ -69,11 +69,11 @@ Manage it afterwards with the usual package commands: `pi list` shows installed 
 | `/ysk` | check now |
 | `/ysk simpler` | re-explain the current card in simpler words |
 | `/ysk less` | cut it down to one line: what it is, one consequence, one choice |
-| `/ysk more` / `/ysk page` | open the full explainer page (written on first open, kept with the card) |
+| `/ysk more` / `/ysk page` | expand the note in place to its fuller version (written up front, no extra model call) |
 | `/ysk chat` | discuss the current card — hides it and pastes it into the input editor as a quote so you can add your question and send |
 | `/ysk known` | "I already know this" — hide it and never suggest the topic again |
 | `/ysk dismiss` | hide the current card |
-| `/ysk understood` / `/ysk notrelevant` / `/ysk nothelpful` | rate the current note the way the page's choices do, without opening it |
+| `/ysk understood` / `/ysk notrelevant` / `/ysk nothelpful` | rate the current note the way the expanded row does, without expanding it |
 | `/ysk on` / `/ysk off` | enable / disable automatic checks |
 | `/ysk status` | show settings and how you have rated notes so far |
 
@@ -95,11 +95,11 @@ The enabled flag and the list of topics you marked as known persist in `~/.pi/ag
 - **Two tags, one bar**: `Heads up` (something in this session, its cost lands soon) and `You should know` (how the thing works, its cost lands later) are judged separately, so a note never ends up in the middle of both and matters in neither. The prompt also carries worked GOOD/BAD examples, word caps per rewrite style, and a ban on names that will not mean anything a week later.
 - **Single display**: the card appears exactly once, as a widget floating above the editor — not duplicated into the scrollable transcript.
 - **Clickable**: the action row is a mouse region with per-button hit-testing and hover highlight (`selectedBg`), implemented on top of pi-tui's mouse dispatch; every button maps 1:1 to a `/ysk` subcommand so the keyboard path never diverges.
-- **Number-key shortcuts**: the digits on the card (`1 2 3 0`) trigger its buttons via `ctx.ui.onTerminalInput` — intercepted before the editor and only when the editor is empty, so typing digits in a prompt is untouched. The page has its own digits inside its own `ctx.ui.custom()` screen, so the two never collide.
-- **Two levels**: the card is the interruption, the page is the depth. `1 more` writes a fuller version once (≤160 words, real names, one surprising edge case), keeps it with the card, and shows it as a scrollable screen with `1 understood / 2 chat / 3 not relevant / 4 not helpful / 0 dismiss`.
+- **Number-key shortcuts**: the digits on the card (`1 2 3 0`, or `1–4 0` once expanded) trigger its buttons via `ctx.ui.onTerminalInput` — intercepted before the editor and only when the editor is empty, so typing digits in a prompt is untouched. Esc and Backspace fold an expanded note back to the short one, except while the agent is running: that key still aborts the run.
+- **Two levels, one card**: the card is the interruption, the expanded card is the depth. The observer writes the fuller version (≤160 words, real names, one surprising edge case) in the same reply, so `1 more` is instant — no second request, and no screen takeover, because `ctx.ui.custom()` replaces the editor and that is exactly the input box you are working in.
 - **Feedback that is used**: the four ratings are counted separately — `not relevant` also blocks that topic, `not helpful` does not, so a badly written note can come back in better words. `/ysk status` reports them.
 - **Nothing said twice**: each shown note is keyed by its topic and remembered for 30 days, so an exact repeat stays dropped across sessions while a paraphrase of the same idea still gets through.
-- **Notes are labelled when they enter the conversation.** `chat` puts the note in as a quote whose first line says the person did not write it and that it is background only — the body is model output written from transcript the extension did not author, so it must never read like something you typed. Terminal escapes and control characters are stripped and the body is capped before it goes in.
+- **Notes are labelled when they enter the conversation.** `chat` puts the note you are looking at — the short one, or the fuller version if you expanded it — in as a quote whose first line says the person did not write it and that it is background only. The text is model output written from transcript the extension did not author, so it must never read like something you typed. Terminal escapes (CSI and OSC), control characters and carriage returns are stripped and the body is capped before it goes in.
 - **Costs one cached request per check.** The observer reuses a single session id for the whole pi session (providers derive their prompt-cache key from it) and asks for short cache retention, so the system prompt is not re-billed every five turns. An automatic check whose transcript has not changed since the last one is skipped outright.
 - **Character border**: the card is framed on all four sides with box-drawing characters (`┌ ─ │ └`), colored with your theme's accent color.
 - **Non-blocking**: the model call is fire-and-forget after the agent settles; it never delays your next prompt. The in-flight check is aborted on session shutdown.
@@ -108,6 +108,8 @@ The enabled flag and the list of topics you marked as known persist in `~/.pi/ag
 ## Development
 
 Work happens on the **`dev` branch** — `main` is what installs without a ref track (pi auto-updates on every start/`/reload`), so keep it always installable. Merge `dev` → `main` only after verifying the build, then bump `version`, tag `vX.Y.Z`, and push. Full checklist lives in `AGENTS.md` (pi auto-loads it as a project context file).
+
+`pwsh test/run.ps1` bundles the extension and runs `test/ysk-harness.mjs` — a fake pi plus a fake TUI context that renders the card and drives it (digits, expansion, ratings, chat injection) without a real terminal. See `test/README.md`.
 
 ## License
 

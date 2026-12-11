@@ -1,8 +1,12 @@
 # ysk-harness: runtime test for the you-should-know extension
 
-Drives the real extension through a fake pi + fake TUI context and asserts the
-behaviours the explainer-page fix is about (digit routing, deferred notes,
-sanitised chat injection, parked-then-shown cards).
+Drives the real extension through a fake pi + fake TUI context and renders the
+card the way the terminal would, then asserts what it does: `1 more` expands the
+note in place with no model call and no `ctx.ui.custom()` (the editor must never
+be replaced), the expanded row is the ratings row, Esc/Backspace fold the note
+back but never steal Esc from a running agent, a note that lands while expanded
+is parked and shown after, a rating is recorded, and `chat` quotes the version on
+screen with terminal escapes sanitised.
 
 ## Run it
 
@@ -25,5 +29,5 @@ pwsh test/run.ps1
    `run.ps1` wipes that dir first: `seen`/`known` entries persist between runs
    and a stale entry would silently suppress the scripted notes.
 
-Expected: `26/26 passed`. All artifacts (`test/ext.mjs`, `test/node_modules`,
+Expected: `36/36 passed`. All artifacts (`test/ext.mjs`, `test/node_modules`,
 `test/agent/`) are git-ignored.
