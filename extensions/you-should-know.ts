@@ -37,7 +37,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const WIDGET = "you-should-know";
@@ -67,16 +67,29 @@ function loadStore(): Store {
 		const p = storePath();
 		if (existsSync(p)) {
 			const s = JSON.parse(readFileSync(p, "utf8"));
-			return { enabled: s.enabled !== false, known: Array.isArray(s.known) ? s.known : [] };
+			const known = Array.isArray(s.known) ? s.known.filter((k: unknown) => typeof k === "string" && k.trim() !== "") : [];
+			return { enabled: s.enabled !== false, known };
 		}
 	} catch {}
 	return { enabled: true, known: [] };
 }
 
-function saveStore(s: Store): void {
+/**
+ * Apply a change to the store on disk and return the result. Every running pi shares this file,
+ * so the change goes onto a fresh read rather than this process's snapshot (writing the snapshot
+ * would undo what the others saved), and the write is a rename so a reader never sees half a file.
+ */
+function updateStore(change: (s: Store) => void): Store {
+	const s = loadStore();
+	change(s);
+	s.known = [...new Set(s.known)].slice(-MAX_KNOWN);
 	try {
-		writeFileSync(storePath(), JSON.stringify({ ...s, known: s.known.slice(-MAX_KNOWN) }, null, 2));
+		const p = storePath();
+		const tmp = `${p}.${process.pid}.tmp`;
+		writeFileSync(tmp, JSON.stringify(s, null, 2));
+		renameSync(tmp, p);
 	} catch {}
+	return s;
 }
 
 // ---------- transcript ----------
@@ -507,9 +520,10 @@ export default function (pi: ExtensionAPI) {
 			}
 			case "known":
 				if (card) {
-					store.known.push(card.topic || card.title);
-					saveStore(store);
-					if (ctx.hasUI) ctx.ui.notify(`Won't suggest "${card.topic || card.title}" again`, "info");
+					const topic = card.topic || card.title;
+					// An unlabeled card has nothing to remember: "" would match every later unlabeled card.
+					if (topic) store = updateStore((s) => void s.known.push(topic));
+					if (ctx.hasUI) ctx.ui.notify(topic ? `Won't suggest "${topic}" again` : "This card has no topic to remember; hidden for now", "info");
 				}
 				return show(ctx, null);
 			case "dismiss":
@@ -626,8 +640,7 @@ export default function (pi: ExtensionAPI) {
 					return runAction(ctx, cmd);
 				case "on":
 				case "off":
-					store.enabled = cmd === "on";
-					saveStore(store);
+					store = updateStore((s) => void (s.enabled = cmd === "on"));
 					return ctx.ui.notify(`You should know: automatic checks ${cmd}`, "info");
 				case "status": {
 					const m = pickModel(ctx);
