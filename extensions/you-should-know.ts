@@ -17,11 +17,12 @@
 //
 // In fullscreen TUI mode the card's action row is also clickable, with hover
 // highlighting, and the digits on it (1 2 3 0) pick an action while the input
-// editor is empty (consumed before the editor sees them, so digits never land
-// in your text). The commands above are the keyboard fallback (and the only
-// option in regular mode, where the terminal owns the mouse).
+// editor is empty and no page is open (consumed before the editor sees them, so
+// digits never land in your text). The commands above are the keyboard fallback
+// (and the only option in regular mode, where the terminal owns the mouse).
 //
-// The page is a screen of its own (ctx.ui.custom), with its own digits.
+// The page is a screen of its own (ctx.ui.custom), with its own digits; while it
+// is up the card's digits stand down (see explainerOpen).
 //
 // Env:
 //   PI_YSK_MODEL=provider/modelId   model for the observer (default: current model)
@@ -131,7 +132,11 @@ function saveStore(s: Store): void {
 	} catch {}
 }
 
-/** Topic identity for de-duplication: case, spacing and punctuation are noise. */
+/**
+ * Topic identity: case, spacing and punctuation are noise. Shared by the seen
+ * list and the known list, so the two can never disagree about what "the same
+ * topic" means.
+ */
 function normalizeKey(label: string): string {
 	return label.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
@@ -142,22 +147,32 @@ function seenRecently(s: Store, key: string): boolean {
 	return s.seen.some((e) => e.key === key && e.at >= cutoff);
 }
 
+/**
+ * Record that a topic was handed over. A hit is moved to the end of the list:
+ * `saveStore` keeps the tail, so a note seen over and over is not evicted by a
+ * burst of new ones.
+ */
 function markSeen(s: Store, key: string): void {
 	if (!key) return;
 	const now = Date.now();
-	const e = s.seen.find((x) => x.key === key);
-	if (e) {
-		e.at = now;
-		e.count++;
-	} else s.seen.push({ key, at: now, count: 1 });
+	const i = s.seen.findIndex((x) => x.key === key);
+	if (i === -1) {
+		s.seen.push({ key, at: now, count: 1 });
+		return;
+	}
+	const [e] = s.seen.splice(i, 1);
+	if (!e) return;
+	e.at = now;
+	e.count++;
+	s.seen.push(e);
 }
 
-/** Add a topic to the never-suggest-again list, case-insensitively and once. */
+/** Add a topic to the never-suggest-again list, once, with the same normalizing as `seen`. */
 function rememberTopic(s: Store, label: string): boolean {
 	const t = label.trim();
 	if (!t) return false;
-	const key = t.toLowerCase();
-	if (s.known.some((k) => k.trim().toLowerCase() === key)) return false;
+	const key = normalizeKey(t);
+	if (s.known.some((k) => normalizeKey(k) === key)) return false;
 	s.known.push(t);
 	return true;
 }
@@ -387,7 +402,11 @@ const NOTE_GUARD =
 /** Strip terminal escapes and control characters, and cap what one note can carry. */
 function sanitizeForInjection(text: string): string {
 	const clean = text
+		// OSC (ESC ] … BEL|ST): window titles and clipboard writes go as a whole.
+		.replace(/\x1b\](?:[^\u0007\x1b\n]*)(?:\u0007|\x1b\\)/g, "")
 		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+		// A carriage return is an overwrite or a line break, never content.
+		.replace(/\r/g, "")
 		.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
 	return clean.length > 4_000 ? `${clean.slice(0, 4_000)}…[truncated]` : clean;
 }
@@ -710,6 +729,8 @@ export default function (pi: ExtensionAPI) {
 	let running: AbortController | null = null;
 	let lastCtx: ExtensionContext | null = null;
 	let cardBusy = false; // a rewrite (simpler/more) is in flight
+	let explainerOpen = false; // the page is on screen and owns the keyboard
+	let deferredCard: Card | null = null; // a note that landed while the page was up
 	let lastCheckedStamp = "";
 	let unsubInput: (() => void) | null = null;
 
@@ -717,16 +738,21 @@ export default function (pi: ExtensionAPI) {
 		if (DEBUG && ctx.hasUI) ctx.ui.notify(`[ysk] ${msg}`, "info");
 	};
 
-	const keyOf = (s: string) => s.trim().toLowerCase();
-	/** Known if any of the card's handles matches a topic the person already dismissed. */
-	const isKnown = (c: Card) =>
-		[c.topic, c.title, c.learn]
-			.filter((s) => s.trim())
-			.some((s) => store.known.some((k) => keyOf(k) === keyOf(s)));
+	/**
+	 * Known if any of the card's handles matches a topic the person already
+	 * dismissed. Compared with the same `normalizeKey` the seen-list uses, so
+	 * "foo-bar" and "foo bar" are one topic in both places.
+	 */
+	const isKnown = (c: Card) => {
+		const known = new Set(store.known.map(normalizeKey));
+		return [c.topic, c.title, c.learn].map(normalizeKey).some((k) => k !== "" && known.has(k));
+	};
 
 	const render = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
-		if (!card) {
+		// A non-overlay custom() only swaps the editor: the widget above it stays
+		// visible, so while the page is up the same note would show twice.
+		if (!card || explainerOpen) {
 			ctx.ui.setWidget(WIDGET, undefined);
 			return;
 		}
@@ -760,22 +786,62 @@ export default function (pi: ExtensionAPI) {
 		render(ctx);
 	};
 
+	/**
+	 * A fresh note. While the page is up it is parked rather than replacing what
+	 * the person is reading — and the page never closes it afterwards.
+	 */
+	const offerCard = (ctx: ExtensionContext, c: Card): void => {
+		if (explainerOpen) {
+			deferredCard = c;
+			return;
+		}
+		show(ctx, c);
+	};
+
+	const flushDeferred = (ctx: ExtensionContext): void => {
+		const d = deferredCard;
+		if (!d || explainerOpen) return;
+		deferredCard = null;
+		show(ctx, d);
+	};
+
+	/**
+	 * Close the card the person acted on — never a newer one that arrived while
+	 * the page was open, which they have not seen yet.
+	 */
+	const clearCard = (ctx: ExtensionContext, c: Card | null): void => {
+		if (card && c && card !== c) {
+			render(ctx);
+			return;
+		}
+		show(ctx, null);
+		flushDeferred(ctx);
+	};
+
 	/** Shared implementation for the card's clickable buttons and /ysk subcommands. */
-	const runAction = (ctx: ExtensionContext, action: ActionId): void | Promise<void> => {
+	const runAction = (ctx: ExtensionContext, action: ActionId, target?: Card): void | Promise<void> => {
 		switch (action) {
 			case "more":
 				return openPage(ctx);
 			case "chat": {
-				if (!card) {
+				// The page hands over the note it showed: by the time we get here the
+				// global card may already be a newer one the person has never seen.
+				const c = target ?? card;
+				if (!c) {
 					if (ctx.hasUI) ctx.ui.notify("No card to discuss", "info");
 					return;
 				}
-				const c = card;
-				show(ctx, null);
+				clearCard(ctx, c);
 				// Drop the card into the editor as a markdown quote; the user edits/sends.
 				// setEditorText (not pasteToEditor) so the quote stays visible — paste would
-				// collapse it into a "[paste #N +M lines]" placeholder.
-				const ref = [NOTE_GUARD, "Tips from the you-should-know plugin:", ...(c.title ? [c.title] : []), ...sanitizeForInjection(c.body).split("\n")]
+				// collapse it into a "[paste #N +M lines]" placeholder. Title and body are
+				// model output: both are sanitized before they enter the conversation.
+				const ref = [
+					NOTE_GUARD,
+					"Tips from the you-should-know plugin:",
+					...(c.title ? [sanitizeForInjection(c.title)] : []),
+					...sanitizeForInjection(c.body).split("\n"),
+				]
 					.map((l) => `> ${l}`.trimEnd())
 					.join("\n");
 				if (ctx.mode === "tui") {
@@ -807,15 +873,17 @@ export default function (pi: ExtensionAPI) {
 				pi.sendUserMessage(`Tell me more about this:\n\n${ref}`, { deliverAs: "followUp" });
 				return;
 			}
-			case "known":
-				if (card) {
-					const label = card.topic || card.title || card.learn;
+			case "known": {
+				const k = target ?? card;
+				if (k) {
+					const label = k.topic || k.title || k.learn;
 					if (rememberTopic(store, label)) saveStore(store);
 					if (ctx.hasUI) ctx.ui.notify(`Won't suggest "${label}" again`, "info");
 				}
-				return show(ctx, null);
+				return clearCard(ctx, k);
+			}
 			case "dismiss":
-				return show(ctx, null);
+				return clearCard(ctx, target ?? card);
 		}
 	};
 
@@ -852,7 +920,7 @@ export default function (pi: ExtensionAPI) {
 			} else if (c) {
 				markSeen(store, key);
 				saveStore(store);
-				show(ctx, c);
+				offerCard(ctx, c);
 			} else {
 				debug(ctx, "nothing worth flagging");
 				if (manual && ctx.hasUI) ctx.ui.notify("You should know: nothing worth flagging right now", "info");
@@ -880,7 +948,13 @@ export default function (pi: ExtensionAPI) {
 		if (!c) return;
 		try {
 			const n = await regenerate(ctx, c, style);
-			if (n) show(ctx, { ...n, page: c.page });
+			if (!n) {
+				if (ctx.hasUI) ctx.ui.notify("You should know: couldn't re-explain this note", "warning");
+				return;
+			}
+			// A check that resolved during the await owns the card now; do not put the
+			// reworded older note back over it.
+			if (card === c) show(ctx, { ...n, page: c.page });
 		} catch (e: any) {
 			if (ctx.hasUI) ctx.ui.notify(`You should know failed: ${e?.message ?? e}`, "warning");
 		}
@@ -919,14 +993,21 @@ export default function (pi: ExtensionAPI) {
 			if (ctx.hasUI) ctx.ui.notify(`${c.tag}: ${c.title || c.topic}\n${c.page ?? c.body}`, "info");
 			return;
 		}
+		if (explainerOpen) return; // one page at a time
+		let shown: Card = c;
 		if (!c.page) {
 			if (cardBusy) return;
 			cardBusy = true;
 			render(ctx);
 			try {
 				const n = await regenerate(ctx, c, "more");
-				if (!n) return;
-				card = { ...c, page: n.body, title: c.title || n.title };
+				if (!n) {
+					if (ctx.hasUI) ctx.ui.notify("You should know: couldn't write the longer version", "warning");
+					return;
+				}
+				shown = { ...c, page: n.body, title: c.title || n.title };
+				// A check that resolved during the await may own the card now; keep it.
+				if (card === c) card = shown;
 			} catch (e: any) {
 				if (ctx.hasUI) ctx.ui.notify(`You should know failed: ${e?.message ?? e}`, "warning");
 				return;
@@ -935,8 +1016,15 @@ export default function (pi: ExtensionAPI) {
 				render(ctx);
 			}
 		}
-		const shown = card;
-		if (!shown) return;
+		// The page is a screen of its own and holds focus, but our terminal-input
+		// listener runs ahead of focus dispatch: without this flag `1` would
+		// re-open the page on top of itself and the page's own digits would never
+		// be delivered at all.
+		explainerOpen = true;
+		// custom() renders in the editor's slot, not over the whole UI: hide the
+		// card widget so the same note is not on screen twice — once as the card
+		// above, once as the page below.
+		render(ctx);
 		let choice: PageChoice | undefined;
 		try {
 			choice = await ctx.ui.custom<PageChoice>((tui, theme, _kb, done) => new ExplainerPage(tui as any, theme, shown, done), {
@@ -945,20 +1033,29 @@ export default function (pi: ExtensionAPI) {
 		} catch (e: any) {
 			if (ctx.hasUI) ctx.ui.notify(`Could not open the explainer: ${e?.message ?? e}`, "warning");
 			return;
+		} finally {
+			// Both the normal and the throwing path must give the keyboard back.
+			explainerOpen = false;
+			render(ctx); // the card kept rendering behind the page; repaint it
 		}
-		if (!choice) return;
-		return afterPage(ctx, shown, choice);
+		if (!choice) {
+			flushDeferred(ctx);
+			return;
+		}
+		await afterPage(ctx, shown, choice);
+		flushDeferred(ctx);
 	};
 
 	/** Record what the person thought of a note, then act on it. */
 	const afterPage = (ctx: ExtensionContext, c: Card, choice: PageChoice): void | Promise<void> => {
 		switch (choice) {
 			case "chat":
-				return runAction(ctx, "chat");
+				// Hand over the note the page showed, not whatever `card` is by now.
+				return runAction(ctx, "chat", c);
 			case "understood":
 				store.feedback.understood++;
 				saveStore(store);
-				return show(ctx, null);
+				return clearCard(ctx, c);
 			case "notRelevant": {
 				// On topic for nobody: stop raising this same thing, and count it apart
 				// from "I already knew it" so the two can be told apart later.
@@ -966,34 +1063,37 @@ export default function (pi: ExtensionAPI) {
 				rememberTopic(store, c.topic || c.title || c.learn);
 				saveStore(store);
 				if (ctx.hasUI) ctx.ui.notify("Noted — that topic won't come up again", "info");
-				return show(ctx, null);
+				return clearCard(ctx, c);
 			}
 			case "notHelpful":
 				// A writing problem, not a topic problem: count it, but let the topic come
 				// back in better words.
 				store.feedback.notHelpful++;
 				saveStore(store);
-				return show(ctx, null);
+				return clearCard(ctx, c);
 			default:
 				store.feedback.dismissed++;
 				saveStore(store);
-				return show(ctx, null);
+				return clearCard(ctx, c);
 		}
 	};
 
 	pi.on("session_start", async (_e, ctx) => {
 		lastCtx = ctx;
 		card = null;
+		explainerOpen = false;
+		deferredCard = null;
 		turnsSinceCheck = 0;
 		lastCheckedStamp = "";
 		resetObserverSession();
 		// Number keys pick card actions. They are consumed BEFORE the editor sees
 		// them, but only while the editor is empty — a digit typed into text
-		// always lands as text.
+		// always lands as text. While the explainer page is up the digits belong to
+		// the page: this listener runs ahead of focus dispatch and would swallow them.
 		unsubInput?.();
 		unsubInput = ctx.hasUI
 			? ctx.ui.onTerminalInput((data) => {
-					if (!card || cardBusy) return undefined;
+					if (explainerOpen || !card || cardBusy) return undefined;
 					const hit = CARD_ACTIONS.find((a) => a.key === data);
 					if (!hit) return undefined;
 					if (ctx.ui.getEditorText().trim() !== "") return undefined;
