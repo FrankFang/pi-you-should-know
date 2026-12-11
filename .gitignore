@@ -1,0 +1,18 @@
+# Local typecheck artifacts
+.tscheck/
+
+# Dependencies & build output
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# Logs & temp
+*.log
+.DS_Store
+Thumbs.db
+
+# Runtime harness artifacts (test/)
+test/ext.mjs
+test/node_modules/
+test/agent/
