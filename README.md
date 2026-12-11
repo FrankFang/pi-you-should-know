@@ -10,11 +10,13 @@ A side observer for [pi](https://github.com/earendil-works/pi). Every few turns 
 │  The agent retried with a different model after the      │
 │  first one timed out, so the diff you are reviewing was  │
 │  produced by a weaker model than you expect...           │
-│  1 simpler  2 more  3 chat  4 known  5 dismiss · /ysk    │
+│  1 more  2 known  3 chat  0 dismiss · /ysk                │
 └──────────────────────────────────────────────────────────┘
 ```
 
-In fullscreen TUI mode the bottom row is clickable: hover highlights a button, left-click runs it (`chat` pastes the card into the editor as a quote). While the input editor is **empty**, pressing `1`–`5` picks an action (the digit is consumed before it can land in your text; typing is never affected). While `simpler`/`more` are rewriting, the row shows a spinning `re-explaining…` indicator and ignores clicks. Keyboard users can run the same actions via `/ysk` — and in regular (non-fullscreen) mode the commands are the only way, since the terminal owns the mouse.
+In fullscreen TUI mode the bottom row is clickable: hover highlights a button, left-click runs it (`chat` pastes the card into the editor as a quote). While the input editor is **empty**, pressing the digit beside a button picks it (the digit is consumed before it can land in your text; typing is never affected). While a rewrite is in flight the row shows a spinning `re-explaining…` indicator and ignores clicks. Keyboard users can run the same actions via `/ysk` — and in regular (non-fullscreen) mode the commands are the only way, since the terminal owns the mouse.
+
+`1` opens the **explainer page**: the fuller version of the same note on a screen of its own (scroll with the arrow keys or `j`/`k`), with its own choices — `1 understood`, `2 chat`, `3 not relevant`, `4 not helpful`, `0 dismiss`. The choices are recorded separately: a note you rate *not relevant* never comes back, while one you rate *not helpful* may return in better words.
 
 An independent reimplementation of the idea behind Claude Code's "You should know" plugin. The observer never talks to the agent and never blocks it — checks run fire-and-forget once the agent settles.
 
@@ -67,12 +69,13 @@ Manage it afterwards with the usual package commands: `pi list` shows installed 
 | `/ysk` | check now |
 | `/ysk simpler` | re-explain the current card in simpler words |
 | `/ysk less` | cut it down to one line: what it is, one consequence, one choice |
-| `/ysk more` | re-explain with more detail and next steps |
+| `/ysk more` / `/ysk page` | open the full explainer page (written on first open, kept with the card) |
 | `/ysk chat` | discuss the current card — hides it and pastes it into the input editor as a quote so you can add your question and send |
 | `/ysk known` | "I already know this" — hide it and never suggest the topic again |
 | `/ysk dismiss` | hide the current card |
+| `/ysk understood` / `/ysk notrelevant` / `/ysk nothelpful` | rate the current note the way the page's choices do, without opening it |
 | `/ysk on` / `/ysk off` | enable / disable automatic checks |
-| `/ysk status` | show settings (enabled state, interval, model, known-topic count) |
+| `/ysk status` | show settings and how you have rated notes so far |
 
 ## Configuration
 
@@ -91,7 +94,10 @@ The enabled flag and the list of topics you marked as known persist in `~/.pi/ag
 - **Two tags, one bar**: `Heads up` (something in this session, its cost lands soon) and `You should know` (how the thing works, its cost lands later) are judged separately, so a note never ends up in the middle of both and matters in neither. The prompt also carries worked GOOD/BAD examples, word caps per rewrite style, and a ban on names that will not mean anything a week later.
 - **Single display**: the card appears exactly once, as a widget floating above the editor — not duplicated into the scrollable transcript.
 - **Clickable**: the action row is a mouse region with per-button hit-testing and hover highlight (`selectedBg`), implemented on top of pi-tui's mouse dispatch; every button maps 1:1 to a `/ysk` subcommand so the keyboard path never diverges.
-- **Number-key shortcuts**: `1`–`5` trigger the buttons via `ctx.ui.onTerminalInput` — intercepted before the editor and only when the editor is empty, so typing digits in a prompt is untouched.
+- **Number-key shortcuts**: the digits on the card (`1 2 3 0`) trigger its buttons via `ctx.ui.onTerminalInput` — intercepted before the editor and only when the editor is empty, so typing digits in a prompt is untouched. The page has its own digits inside its own `ctx.ui.custom()` screen, so the two never collide.
+- **Two levels**: the card is the interruption, the page is the depth. `1 more` writes a fuller version once (≤160 words, real names, one surprising edge case), keeps it with the card, and shows it as a scrollable screen with `1 understood / 2 chat / 3 not relevant / 4 not helpful / 0 dismiss`.
+- **Feedback that is used**: the four ratings are counted separately — `not relevant` also blocks that topic, `not helpful` does not, so a badly written note can come back in better words. `/ysk status` reports them.
+- **Nothing said twice**: each shown note is keyed by its topic and remembered for 30 days, so an exact repeat stays dropped across sessions while a paraphrase of the same idea still gets through.
 - **Character border**: the card is framed on all four sides with box-drawing characters (`┌ ─ │ └`), colored with your theme's accent color.
 - **Non-blocking**: the model call is fire-and-forget after the agent settles; it never delays your next prompt. The in-flight check is aborted on session shutdown.
 - **Transcript-aware**: the observer reads the current session branch (tool results truncated), asks for JSON, and stays silent unless it can ground the observation in the transcript.

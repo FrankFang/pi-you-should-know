@@ -6,18 +6,22 @@
 //
 // Commands:
 //   /ysk               check now
-//   /ysk simpler|less|more  re-explain the current card: plainer words / one line / more detail
+//   /ysk simpler|less  re-explain the card in plainer words / one line
+//   /ysk more|page     open the full explainer page
 //   /ysk chat          quote the current card into the input editor so you can discuss it
 //   /ysk known         "I already know this": hide it and never suggest it again
 //   /ysk dismiss       hide the current card
+//   /ysk understood|notrelevant|nothelpful   record what you thought of the last note
 //   /ysk on|off        enable / disable automatic checks
-//   /ysk status        show settings
+//   /ysk status        show settings and what you have said so far
 //
 // In fullscreen TUI mode the card's action row is also clickable, with hover
-// highlighting, and digits 1-5 pick an action while the input editor is empty
-// (consumed before the editor sees them, so digits never land in your text).
-// The commands above are the keyboard fallback (and the only option in regular
-// mode, where the terminal owns the mouse).
+// highlighting, and the digits on it (1 2 3 0) pick an action while the input
+// editor is empty (consumed before the editor sees them, so digits never land
+// in your text). The commands above are the keyboard fallback (and the only
+// option in regular mode, where the terminal owns the mouse).
+//
+// The page is a screen of its own (ctx.ui.custom), with its own digits.
 //
 // Env:
 //   PI_YSK_MODEL=provider/modelId   model for the observer (default: current model)
@@ -45,6 +49,10 @@ const CHECK_EVERY = Math.max(1, Number(process.env.PI_YSK_EVERY) || 5);
 const CLEAR_AFTER_PROMPTS = 2;
 const MAX_TRANSCRIPT_CHARS = 80_000;
 const MAX_KNOWN = 200;
+// Cross-session memory of what has already been said, so the same note is not
+// handed over twice. Exact topic repeats are dropped; a paraphrase still lands.
+const MAX_SEEN = 300;
+const SEEN_DAYS = 30;
 const DEBUG = ["1", "true", "yes", "on"].includes((process.env.PI_YSK_DEBUG ?? "").toLowerCase());
 
 /**
@@ -58,8 +66,17 @@ type RewriteStyle = "simpler" | "less" | "more";
 
 // `learn` is the one-sentence version of the note: what it is about. It is the
 // stable handle for "I already know this" and for spotting the same topic twice.
-type Card = { tag: Tag; learn: string; topic: string; title: string; body: string };
-type Store = { enabled: boolean; known: string[] };
+// `page` holds the fuller version, written on first open and kept with the card.
+type Card = { tag: Tag; learn: string; topic: string; title: string; body: string; page?: string };
+
+/** What the person chose on the explainer page. */
+type PageChoice = "understood" | "chat" | "notRelevant" | "notHelpful" | "dismiss";
+
+type Seen = { key: string; at: number; count: number };
+type Feedback = { understood: number; notRelevant: number; notHelpful: number; dismissed: number };
+type Store = { enabled: boolean; known: string[]; seen: Seen[]; feedback: Feedback };
+
+const EMPTY_FEEDBACK: Feedback = { understood: 0, notRelevant: 0, notHelpful: 0, dismissed: 0 };
 
 // ---------- persistent store ----------
 
@@ -74,20 +91,55 @@ function storePath(): string {
 }
 
 function loadStore(): Store {
+	const fallback = (): Store => ({ enabled: true, known: [], seen: [], feedback: { ...EMPTY_FEEDBACK } });
 	try {
 		const p = storePath();
-		if (existsSync(p)) {
-			const s = JSON.parse(readFileSync(p, "utf8"));
-			return { enabled: s.enabled !== false, known: Array.isArray(s.known) ? s.known : [] };
-		}
-	} catch {}
-	return { enabled: true, known: [] };
+		if (!existsSync(p)) return fallback();
+		const s = JSON.parse(readFileSync(p, "utf8"));
+		return {
+			enabled: s.enabled !== false,
+			known: Array.isArray(s.known) ? s.known.filter((k: unknown) => typeof k === "string") : [],
+			seen: Array.isArray(s.seen)
+				? s.seen.filter((v: any) => v && typeof v.key === "string" && Number.isFinite(v.at))
+				: [],
+			feedback: { ...EMPTY_FEEDBACK, ...(s.feedback && typeof s.feedback === "object" ? s.feedback : {}) },
+		};
+	} catch {
+		return fallback();
+	}
 }
 
 function saveStore(s: Store): void {
 	try {
-		writeFileSync(storePath(), JSON.stringify({ ...s, known: s.known.slice(-MAX_KNOWN) }, null, 2));
+		const out: Store = {
+			enabled: s.enabled,
+			known: s.known.slice(-MAX_KNOWN),
+			seen: s.seen.slice(-MAX_SEEN),
+			feedback: s.feedback,
+		};
+		writeFileSync(storePath(), JSON.stringify(out, null, 2));
 	} catch {}
+}
+
+/** Topic identity for de-duplication: case, spacing and punctuation are noise. */
+function normalizeKey(label: string): string {
+	return label.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function seenRecently(s: Store, key: string): boolean {
+	if (!key) return false;
+	const cutoff = Date.now() - SEEN_DAYS * 86_400_000;
+	return s.seen.some((e) => e.key === key && e.at >= cutoff);
+}
+
+function markSeen(s: Store, key: string): void {
+	if (!key) return;
+	const now = Date.now();
+	const e = s.seen.find((x) => x.key === key);
+	if (e) {
+		e.at = now;
+		e.count++;
+	} else s.seen.push({ key, at: now, count: 1 });
 }
 
 /** Add a topic to the never-suggest-again list, case-insensitively and once. */
@@ -371,8 +423,18 @@ class BorderedBox implements Component {
 
 // ---------- card actions row ----------
 
-const ACTIONS = ["simpler", "more", "chat", "known", "dismiss"] as const;
-type ActionId = (typeof ACTIONS)[number];
+/**
+ * The card's row. `1` opens the fuller page, `2` blocks the topic for good, `3`
+ * hands the note to the main session, `0` closes it — the shape Claude Code's
+ * note uses, keeping the one action that is ours.
+ */
+const CARD_ACTIONS = [
+	{ key: "1", id: "more" },
+	{ key: "2", id: "known" },
+	{ key: "3", id: "chat" },
+	{ key: "0", id: "dismiss" },
+] as const;
+type ActionId = (typeof CARD_ACTIONS)[number]["id"];
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]; // same braille set as pi-tui's Loader
 
 /**
@@ -455,7 +517,7 @@ class CardActions implements Component {
 		if ((event.type === "press" || event.type === "click") && event.button === "left") {
 			const i = this.hit(event.x);
 			if (i === -1) return { handled: true, render: false };
-			if (event.type === "click") this.onAction(ACTIONS[i]!);
+			if (event.type === "click") this.onAction(CARD_ACTIONS[i]!.id);
 			return { handled: true };
 		}
 		return undefined;
@@ -483,8 +545,8 @@ class CardActions implements Component {
 				used = x;
 			}
 		} else {
-			ACTIONS.forEach((id, i) => {
-				const plain = ` ${i + 1} ${id} `;
+			CARD_ACTIONS.forEach((a, i) => {
+				const plain = ` ${a.key} ${a.id} `;
 				const w = plain.length;
 				if (x + w > width) return; // drop buttons that would overflow; hint stays
 				this.spans.push({ s: x, e: x + w });
@@ -511,6 +573,94 @@ class DisposableMouseRegion extends MouseRegion {
 
 	dispose(): void {
 		disposeDeep(this.ownedChild);
+	}
+}
+
+// ---------- explainer page ----------
+
+const PAGE_KEYS: { key: string; label: string; choice: PageChoice }[] = [
+	{ key: "1", label: "understood", choice: "understood" },
+	{ key: "2", label: "chat", choice: "chat" },
+	{ key: "3", label: "not relevant", choice: "notRelevant" },
+	{ key: "4", label: "not helpful", choice: "notHelpful" },
+	{ key: "0", label: "dismiss", choice: "dismiss" },
+];
+
+/** A row of digit-labelled choices that never overflows the width. */
+function keyRow(theme: any, width: number, items: { key: string; label: string }[]): string {
+	let line = " ";
+	let used = 1;
+	for (const it of items) {
+		const plain = ` ${it.key} ${it.label} `;
+		if (used + visibleWidth(plain) > width) break;
+		line += theme.fg("accent", plain) + " ";
+		used += visibleWidth(plain) + 1;
+	}
+	return line;
+}
+
+/**
+ * The fuller explainer: a screen of its own via ctx.ui.custom(), because a card
+ * above the editor cannot hold 160 words without eating the transcript.
+ * It returns the person's choice and nothing else — the caller records it.
+ */
+class ExplainerPage implements Component {
+	private header: Text;
+	private body: Markdown;
+	private lines: readonly string[] = [];
+	private offset = 0;
+	private viewport = 0;
+
+	constructor(
+		private tui: { height?: number; requestRender?(): void },
+		private theme: any,
+		private card: Card,
+		private done: (choice: PageChoice) => void,
+	) {
+		const title = card.title ? `${card.tag}: ${card.title}` : card.tag;
+		this.header = new Text(theme.fg("accent", theme.bold(`💡 ${title}`)), 1, 0);
+		this.body = new Markdown(card.page ?? card.body, 1, 0, getMarkdownTheme());
+	}
+
+	invalidate(): void {
+		this.header.invalidate();
+		this.body.invalidate();
+	}
+
+	dispose(): void {
+		disposeDeep(this.header);
+		disposeDeep(this.body);
+	}
+
+	handleInput(data: string): void {
+		for (const k of PAGE_KEYS) if (data === k.key) return this.done(k.choice);
+		if (data === "\x1b") return this.done("dismiss");
+		// Half a screen per key, plus j/k for people who expect them.
+		const down = data === "\x1b[B" || data === "j";
+		const up = data === "\x1b[A" || data === "k";
+		if (!down && !up) return;
+		const max = Math.max(0, this.lines.length - this.viewport);
+		const step = Math.max(1, Math.floor(this.viewport / 2));
+		const next = Math.min(max, Math.max(0, this.offset + (down ? step : -step)));
+		if (next === this.offset) return;
+		this.offset = next;
+		this.tui.requestRender?.();
+	}
+
+	render(width: number): string[] {
+		const height = Math.max(10, Number(this.tui.height) || 24);
+		const header = [...this.header.render(width)];
+		this.lines = this.body.render(width);
+		// Leave one row for the scroll hint and one for the choices.
+		this.viewport = Math.max(3, height - header.length - 3);
+		const max = Math.max(0, this.lines.length - this.viewport);
+		if (this.offset > max) this.offset = max;
+		const shown = this.lines.slice(this.offset, this.offset + this.viewport);
+		const hint =
+			this.lines.length > this.viewport
+				? this.theme.fg("dim", ` ↕ ${this.offset + 1}-${this.offset + shown.length} of ${this.lines.length}`)
+				: "";
+		return [...header, "", ...shown, hint, keyRow(this.theme, width, PAGE_KEYS)];
 	}
 }
 
@@ -574,26 +724,10 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/** Shared implementation for the card's clickable buttons and /ysk subcommands. */
-	const runAction = (ctx: ExtensionContext, action: ActionId | RewriteStyle) => {
+	const runAction = (ctx: ExtensionContext, action: ActionId): void | Promise<void> => {
 		switch (action) {
-			case "simpler":
-			case "less":
-			case "more": {
-				if (cardBusy) {
-					if (ctx.hasUI) ctx.ui.notify("Still re-explaining…", "info");
-					return;
-				}
-				if (!card) {
-					if (ctx.hasUI) ctx.ui.notify("No card to re-explain", "info");
-					return;
-				}
-				cardBusy = true;
-				render(ctx); // swap the action row for "re-explaining…"
-				return rewrite(ctx, action).finally(() => {
-					cardBusy = false;
-					render(ctx); // restore buttons if the card is still up
-				});
-			}
+			case "more":
+				return openPage(ctx);
 			case "chat": {
 				if (!card) {
 					if (ctx.hasUI) ctx.ui.notify("No card to discuss", "info");
@@ -661,9 +795,16 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const out = await ask(ctx, OBSERVER_SYSTEM, observerUser(transcript, store.known), running.signal);
 			const c = parseCard(out);
+			const key = c ? normalizeKey(c.topic || c.title || c.learn) : "";
 			if (c && isKnown(c)) {
 				debug(ctx, `skipped known topic: ${c.topic || c.title}`);
+			} else if (c && seenRecently(store, key)) {
+				// Said before, on some earlier day: exact repeats stay dropped while a
+				// paraphrase of the same idea still gets through.
+				debug(ctx, `skipped repeat: ${c.topic || c.title}`);
 			} else if (c) {
+				markSeen(store, key);
+				saveStore(store);
 				show(ctx, c);
 			} else {
 				debug(ctx, "nothing worth flagging");
@@ -676,19 +817,120 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
-	const rewrite = async (ctx: ExtensionContext, style: RewriteStyle) => {
+	/** Ask the observer to say the same thing in another register. */
+	const regenerate = async (ctx: ExtensionContext, c: Card, style: RewriteStyle): Promise<Card | null> => {
+		const out = await ask(
+			ctx,
+			OBSERVER_SYSTEM,
+			`${observerUser(buildTranscript(ctx), [])}\n\nYou previously flagged this to the person (tag: ${c.tag}):\nTitle: ${c.title}\n${c.body}\n\n${REWRITE_STYLE[style]} ${REWRITE_LANGUAGE} Keep the same topic and the same tag. Reply with the same JSON shape and "show": true.`,
+		);
+		const n = parseCard(out);
+		return n ? { ...n, tag: c.tag, topic: c.topic || n.topic } : null;
+	};
+
+	const rewriteNote = async (ctx: ExtensionContext, style: "simpler" | "less") => {
 		const c = card;
 		if (!c) return;
 		try {
-			const out = await ask(
-				ctx,
-				OBSERVER_SYSTEM,
-				`${observerUser(buildTranscript(ctx), [])}\n\nYou previously flagged this to the person (tag: ${c.tag}):\nTitle: ${c.title}\n${c.body}\n\n${REWRITE_STYLE[style]} ${REWRITE_LANGUAGE} Keep the same topic and the same tag. Reply with the same JSON shape and "show": true.`,
-			);
-			const n = parseCard(out);
-			if (n) show(ctx, { ...n, topic: c.topic });
+			const n = await regenerate(ctx, c, style);
+			if (n) show(ctx, { ...n, page: c.page });
 		} catch (e: any) {
 			if (ctx.hasUI) ctx.ui.notify(`You should know failed: ${e?.message ?? e}`, "warning");
+		}
+	};
+
+	/**
+	 * Re-explain the note in place, with the action row swapped for a spinner
+	 * while the model is working.
+	 */
+	const rewriteNoteAction = (ctx: ExtensionContext, style: "simpler" | "less") => {
+		if (cardBusy) {
+			if (ctx.hasUI) ctx.ui.notify("Still re-explaining…", "info");
+			return;
+		}
+		if (!card) {
+			if (ctx.hasUI) ctx.ui.notify("No card to re-explain", "info");
+			return;
+		}
+		cardBusy = true;
+		render(ctx); // swap the action row for "re-explaining…"
+		return rewriteNote(ctx, style).finally(() => {
+			cardBusy = false;
+			render(ctx); // restore buttons if the card is still up
+		});
+	};
+
+	/** Open the fuller explainer, writing it first if this card has never had one. */
+	const openPage = async (ctx: ExtensionContext): Promise<void> => {
+		const c = card;
+		if (!c) {
+			if (ctx.hasUI) ctx.ui.notify("No card to open", "info");
+			return;
+		}
+		if (ctx.mode !== "tui") {
+			// custom() needs a real terminal; in rpc/json the note itself is all we have.
+			if (ctx.hasUI) ctx.ui.notify(`${c.tag}: ${c.title || c.topic}\n${c.page ?? c.body}`, "info");
+			return;
+		}
+		if (!c.page) {
+			if (cardBusy) return;
+			cardBusy = true;
+			render(ctx);
+			try {
+				const n = await regenerate(ctx, c, "more");
+				if (!n) return;
+				card = { ...c, page: n.body, title: c.title || n.title };
+			} catch (e: any) {
+				if (ctx.hasUI) ctx.ui.notify(`You should know failed: ${e?.message ?? e}`, "warning");
+				return;
+			} finally {
+				cardBusy = false;
+				render(ctx);
+			}
+		}
+		const shown = card;
+		if (!shown) return;
+		let choice: PageChoice | undefined;
+		try {
+			choice = await ctx.ui.custom<PageChoice>((tui, theme, _kb, done) => new ExplainerPage(tui as any, theme, shown, done), {
+				blocked: { kind: "question", message: `${shown.tag}: ${shown.title || shown.topic}` },
+			});
+		} catch (e: any) {
+			if (ctx.hasUI) ctx.ui.notify(`Could not open the explainer: ${e?.message ?? e}`, "warning");
+			return;
+		}
+		if (!choice) return;
+		return afterPage(ctx, shown, choice);
+	};
+
+	/** Record what the person thought of a note, then act on it. */
+	const afterPage = (ctx: ExtensionContext, c: Card, choice: PageChoice): void | Promise<void> => {
+		switch (choice) {
+			case "chat":
+				return runAction(ctx, "chat");
+			case "understood":
+				store.feedback.understood++;
+				saveStore(store);
+				return show(ctx, null);
+			case "notRelevant": {
+				// On topic for nobody: stop raising this same thing, and count it apart
+				// from "I already knew it" so the two can be told apart later.
+				store.feedback.notRelevant++;
+				rememberTopic(store, c.topic || c.title || c.learn);
+				saveStore(store);
+				if (ctx.hasUI) ctx.ui.notify("Noted — that topic won't come up again", "info");
+				return show(ctx, null);
+			}
+			case "notHelpful":
+				// A writing problem, not a topic problem: count it, but let the topic come
+				// back in better words.
+				store.feedback.notHelpful++;
+				saveStore(store);
+				return show(ctx, null);
+			default:
+				store.feedback.dismissed++;
+				saveStore(store);
+				return show(ctx, null);
 		}
 	};
 
@@ -702,9 +944,11 @@ export default function (pi: ExtensionAPI) {
 		unsubInput?.();
 		unsubInput = ctx.hasUI
 			? ctx.ui.onTerminalInput((data) => {
-					if (!card || cardBusy || data.length !== 1 || data < "1" || data > "5") return undefined;
+					if (!card || cardBusy) return undefined;
+					const hit = CARD_ACTIONS.find((a) => a.key === data);
+					if (!hit) return undefined;
 					if (ctx.ui.getEditorText().trim() !== "") return undefined;
-					runAction(ctx, ACTIONS[data.charCodeAt(0) - 49]!);
+					runAction(ctx, hit.id);
 					return { consume: true };
 				})
 			: null;
@@ -740,7 +984,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("ysk", {
-		description: "You should know: /ysk [simpler|less|more|chat|known|dismiss|on|off|status]",
+		description: "You should know: /ysk [simpler|less|more|chat|known|dismiss|understood|notrelevant|nothelpful|on|off|status]",
 		handler: async (args, ctx) => {
 			const cmd = (args ?? "").trim().toLowerCase();
 			switch (cmd) {
@@ -749,11 +993,19 @@ export default function (pi: ExtensionAPI) {
 					return check(ctx, true);
 				case "simpler":
 				case "less":
+					return rewriteNoteAction(ctx, cmd);
 				case "more":
+				case "page":
+					return openPage(ctx);
 				case "chat":
 				case "known":
 				case "dismiss":
 					return runAction(ctx, cmd);
+				case "understood":
+				case "notrelevant":
+				case "nothelpful":
+					if (!card) return ctx.ui.notify("You should know: no card to rate", "info");
+					return afterPage(ctx, card, cmd === "understood" ? "understood" : cmd === "notrelevant" ? "notRelevant" : "notHelpful");
 				case "on":
 				case "off":
 					store.enabled = cmd === "on";
@@ -761,13 +1013,14 @@ export default function (pi: ExtensionAPI) {
 					return ctx.ui.notify(`You should know: automatic checks ${cmd}`, "info");
 				case "status": {
 					const m = pickModel(ctx);
+					const f = store.feedback;
 					return ctx.ui.notify(
-						`You should know: ${store.enabled ? "on" : "off"}, every ${CHECK_EVERY} turns, model ${m ? `${m.provider}/${m.id}` : "none"}, ${store.known.length} known topics`,
+						`You should know: ${store.enabled ? "on" : "off"}, every ${CHECK_EVERY} turns, model ${m ? `${m.provider}/${m.id}` : "none"}, ${store.known.length} known topics, ${store.seen.length} seen; rated understood ${f.understood}, not relevant ${f.notRelevant}, not helpful ${f.notHelpful}, dismissed ${f.dismissed}`,
 						"info",
 					);
 				}
 				default:
-					return ctx.ui.notify("Usage: /ysk [simpler|less|more|chat|known|dismiss|on|off|status]", "warning");
+					return ctx.ui.notify("Usage: /ysk [simpler|less|more|page|chat|known|dismiss|understood|notrelevant|nothelpful|on|off|status]", "warning");
 			}
 		},
 	});

@@ -8,6 +8,9 @@
 - New `/ysk less` rewrite style (at most 45 words, single point); `simpler` is capped at 100 words and `more` at 160 instead of running open-ended.
 - `known` topics are de-duplicated case-insensitively and matched against the card's topic, title and learn line, so marking a topic known actually sticks.
 - Reply parsing no longer depends on a greedy regex: the observer's output is scanned for balanced JSON objects (last first) and code fences are tolerated, so prose containing a stray `}` no longer loses a card.
+- **The card now has a second level.** `1 more` opens an explainer page — a screen of its own via `ctx.ui.custom()`, scrollable with the arrow keys or `j`/`k` — carrying the fuller version (written once, kept with the card) and its own choices: `1 understood`, `2 chat`, `3 not relevant`, `4 not helpful`, `0 dismiss`. The card's row is now `1 more · 2 known · 3 chat · 0 dismiss`; the two key sets are separate, so they never collide.
+- **Ratings are recorded, and two of them are load-bearing.** `not relevant` blocks the topic for good, `not helpful` does not — a badly written note may come back in better words. `/ysk status` reports all four counts. `/ysk understood|notrelevant|nothelpful` drive the same paths from the keyboard, without opening the page.
+- **Cross-session de-duplication.** Every shown note is keyed by its topic (`normalizeKey`: case, spacing and punctuation are noise) and remembered for 30 days, so an exact repeat stays dropped while a paraphrase still gets through. The store gained `seen` and `feedback`; a 0.0.6 store file migrates on read.
 
 ## [0.0.6] - 2026-12-07
 
