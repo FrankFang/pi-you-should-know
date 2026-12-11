@@ -6,7 +6,7 @@
 //
 // Commands:
 //   /ysk               check now
-//   /ysk simpler|more  re-explain the current card in simpler words / more detail
+//   /ysk simpler|less|more  re-explain the current card: plainer words / one line / more detail
 //   /ysk chat          quote the current card into the input editor so you can discuss it
 //   /ysk known         "I already know this": hide it and never suggest it again
 //   /ysk dismiss       hide the current card
@@ -47,7 +47,18 @@ const MAX_TRANSCRIPT_CHARS = 80_000;
 const MAX_KNOWN = 200;
 const DEBUG = ["1", "true", "yes", "on"].includes((process.env.PI_YSK_DEBUG ?? "").toLowerCase());
 
-type Card = { topic: string; title: string; body: string };
+/**
+ * "Heads up" is about what happened in this session (its cost lands soon).
+ * "You should know" is about how the thing works (its cost lands later).
+ * Keeping the two apart is what stops the observer from writing notes that sit
+ * in the middle of both and matter in neither.
+ */
+type Tag = "Heads up" | "You should know";
+type RewriteStyle = "simpler" | "less" | "more";
+
+// `learn` is the one-sentence version of the note: what it is about. It is the
+// stable handle for "I already know this" and for spotting the same topic twice.
+type Card = { tag: Tag; learn: string; topic: string; title: string; body: string };
 type Store = { enabled: boolean; known: string[] };
 
 // ---------- persistent store ----------
@@ -77,6 +88,16 @@ function saveStore(s: Store): void {
 	try {
 		writeFileSync(storePath(), JSON.stringify({ ...s, known: s.known.slice(-MAX_KNOWN) }, null, 2));
 	} catch {}
+}
+
+/** Add a topic to the never-suggest-again list, case-insensitively and once. */
+function rememberTopic(s: Store, label: string): boolean {
+	const t = label.trim();
+	if (!t) return false;
+	const key = t.toLowerCase();
+	if (s.known.some((k) => k.trim().toLowerCase() === key)) return false;
+	s.known.push(t);
+	return true;
 }
 
 // ---------- transcript ----------
@@ -116,24 +137,77 @@ function buildTranscript(ctx: ExtensionContext): string {
 
 // ---------- prompts ----------
 
-const OBSERVER_SYSTEM = `You watch over a coding-agent session on behalf of the human user. You never talk to the agent and you do not do the work.
+const OBSERVER_SYSTEM = `You watch over a coding-agent session on behalf of the person running it. You never talk to the agent and you do not do the work. You are the colleague who looks over their shoulder and mentions the one thing they are about to miss.
 
-Your only job: decide whether there is ONE thing the user should be aware of but very likely is not. Good candidates:
-- a decision or tradeoff the agent made silently that the user may not agree with
-- a result that is probably wrong, incomplete, or unverified although it was presented as done
-- a risk the change introduces (data loss, security, breaking behaviour, cost)
-- a concept the whole session depends on that the user seems not to understand
+Your only job: decide whether there is ONE thing this person should know but almost certainly does not, and write it so a tired reader gets it in one glance.
 
-Do NOT pick: things the user clearly already knows or discussed, trivia, style nits, generic best practice, or anything not grounded in this transcript. Silence is the right answer most of the time.
+## Two kinds of note
 
-IMPORTANT: always write title and body in the same language the user mainly writes in (e.g. if the user writes in Chinese, write Chinese), never default to English.
+- "Heads up" — about what happened in this session: a decision the agent made quietly, a result that may be wrong or unverified although it was presented as finished, a number that will mislead them, a step that will bite them later. The cost lands soon if they miss it.
+- "You should know" — about how the thing they are working on actually works: a system, a design, an edge case that changes what they should do next. The cost is slower: a worse decision later.
 
-Reply with JSON only, no code fence:
+Choose the tag by where the cost lands, not by the topic. If neither cost is real, stay silent.
+
+## The bar
+
+Every one of these must hold, or reply that you have nothing:
+
+- The consequence is concrete. Name what they lose or get wrong: money, an hour of work, a wrong number they would have shipped, a decision they are in the middle of. "They would understand it better" is not a consequence. Stay silent.
+- Interesting is not important. Surprises, style opinions, generic best practice and "you could also..." do not clear the bar.
+- They do not already know it. Drop anything they explained, asked about, or handled correctly themselves, and anything the agent already told them.
+- It is not already on screen. The agent is capable and will often say the same thing a moment later. Speak only where you are confident it will be skipped or glossed over.
+- It survives a week. With this conversation forgotten, every noun in your note must still mean something. Never write "the first option", "the second one", "as we discussed", "this" or "it" — name the real thing.
+- It is not a repeat of a choice they already made. Handing a decision back to them adds nothing.
+
+Silence is the right answer most of the time. One good note an hour beats five mediocre ones.
+
+## How to write the note
+
+- Title: two to six plain words, stating the point. Not a question, not a teaser, no emoji, no trailing punctuation.
+- Then the explanation, for a smart reader who is switching tasks and remembers nothing:
+  1. what the thing is, in everyday words, with one tiny example;
+  2. the concrete consequence, in their terms;
+  3. what they can do about it, in one sentence.
+- Everyday words first; a code name (function, key, table) appears only after its plain description.
+- Short sentences. No analogy unless it is genuinely clearer than the example.
+- Keep the note under 120 words.
+- Do not overstate. If what you actually know is "this may cost more", the title cannot say it does.
+- Do not reuse words the agent invented for things; use the terms the person themselves used.
+- Never quote secrets, tokens, keys, environment values or personal data.
+
+## Examples
+
+BAD — it hands back a choice they already made, and "the second option" is meaningless a week later:
+  title: Caching change
+  body: As we discussed, the second option avoids this problem. The first one is what you picked, so reads may be slower.
+Why bad: no real name, no sized consequence, nothing they can act on.
+
+GOOD (tag: Heads up) — names the real object, gives one number, ends with an action:
+  title: Sessions table drops rows after 30 days
+  body: The cleanup job the agent added deletes anything older than 30 days from the sessions table. Nothing else reads past 7 days, so that part is safe, but the report you ran last week will stop finding June rows. If that report still matters, raise the window before this ships.
+Why good: a reader who forgot everything still knows which table, which report, and what to change.
+
+BAD — true of every module ever written, so it says nothing:
+  title: Consider adding tests
+  body: Adding tests for this module would improve confidence and make future changes safer.
+Why bad: no stake, no specific gap, nothing to decide.
+
+GOOD (tag: You should know) — explains the mechanism instead of calling it risky:
+  title: The retry loop never gives up
+  body: retryFetch retries a failed request forever, waiting a little longer each time. Against a rate-limited API the process stays alive and silent instead of failing where you can see it. A max attempts check turns it back into a normal crash.
+Why good: names the function, says what actually happens, and the fix fits in one line.
+
+## Output
+
+Reply with JSON only: no code fence, no prose around it.
+
+Nothing worth saying:
 {"show": false}
-or
-{"show": true, "topic": "<3-8 word stable label>", "title": "<2-7 word headline>", "body": "<markdown explanation>"}
 
-The body is for a smart reader who is switching context and remembers none of the details: one idea, plain words, at most ~120 words, say concretely why it matters and what they could do.`;
+Otherwise:
+{"show": true, "tag": "Heads up", "topic": "3-8 word stable label in English, to recognise the same topic later", "learn": "one sentence, at most 25 words: the thing they should know", "title": "2-6 plain words", "body": "the markdown note described above"}
+
+Write learn, title and body in the language the person writes in. tag stays exactly "Heads up" or "You should know", in English.`;
 
 function observerUser(transcript: string, known: string[]): string {
 	return [
@@ -144,9 +218,11 @@ function observerUser(transcript: string, known: string[]): string {
 	].join("\n");
 }
 
-const REWRITE_STYLE: Record<string, string> = {
-	simpler: "Rewrite it in simpler words, with no jargon, as if to someone outside the field.",
-	more: "Explain it in more detail: what exactly happened in the session, why it matters, and concrete next steps. Up to ~300 words.",
+const REWRITE_STYLE: Record<RewriteStyle, string> = {
+	simpler:
+		"Say the same thing again for someone outside the field: same facts, plainer words, no jargon at all, and no code names the person has not used themselves. At most 100 words.",
+	less: "Cut it to the single point: what the thing is in one clause, the one consequence, and the one choice. No code names, no sketch. At most 45 words.",
+	more: "Now name the real parts: the actual config key, file, function or number involved (everyday words first, then the name), plus one edge case that would surprise them. Still for a reader with no context. At most 160 words.",
 };
 
 // The observer model often drifts back to English; pin the card's own language.
@@ -154,16 +230,60 @@ const REWRITE_LANGUAGE = "Keep title and body in the SAME language as the versio
 
 // ---------- model call ----------
 
-function parseCard(text: string): Card | null {
-	const m = text.match(/\{[\s\S]*\}/);
-	if (!m) return null;
-	try {
-		const j = JSON.parse(m[0]);
-		if (!j.show || typeof j.body !== "string" || !j.body.trim()) return null;
-		return { topic: String(j.topic ?? j.title ?? "").trim(), title: String(j.title ?? "").trim(), body: j.body.trim() };
-	} catch {
-		return null;
+/**
+ * Balanced {…} substrings of a reply, last first.
+ * Models like to wrap the object in a fence or trail prose after it, and the
+ * old greedy regex swallowed both into one unparsable blob.
+ */
+function jsonCandidates(text: string): string[] {
+	const s = text.replace(/```[a-z]*[ \t]*\r?\n/gi, "");
+	const found: string[] = [];
+	for (let i = 0; i < s.length; i++) {
+		if (s[i] !== "{") continue;
+		let depth = 0;
+		let inString = false;
+		let escaped = false;
+		for (let j = i; j < s.length; j++) {
+			const ch = s[j]!;
+			if (inString) {
+				if (escaped) escaped = false;
+				else if (ch === "\\") escaped = true;
+				else if (ch === '"') inString = false;
+				continue;
+			}
+			if (ch === '"') inString = true;
+			else if (ch === "{") depth++;
+			else if (ch === "}" && --depth === 0) {
+				found.push(s.slice(i, j + 1));
+				break;
+			}
+		}
 	}
+	return found.reverse();
+}
+
+function parseCard(text: string): Card | null {
+	for (const raw of jsonCandidates(text)) {
+		let j: any;
+		try {
+			j = JSON.parse(raw);
+		} catch {
+			continue;
+		}
+		if (!j || typeof j !== "object" || !j.show) continue;
+		const body = typeof j.body === "string" ? j.body.trim() : "";
+		if (!body) continue;
+		const title = String(j.title ?? "").trim();
+		const topic = String(j.topic ?? "").trim();
+		return {
+			tag: String(j.tag ?? "").toLowerCase().includes("head") ? "Heads up" : "You should know",
+			learn: String(j.learn ?? "").trim(),
+			topic: topic || title,
+			title,
+			body,
+		};
+	}
+	return null;
 }
 
 function pickModel(ctx: ExtensionContext): any {
@@ -410,6 +530,13 @@ export default function (pi: ExtensionAPI) {
 		if (DEBUG && ctx.hasUI) ctx.ui.notify(`[ysk] ${msg}`, "info");
 	};
 
+	const keyOf = (s: string) => s.trim().toLowerCase();
+	/** Known if any of the card's handles matches a topic the person already dismissed. */
+	const isKnown = (c: Card) =>
+		[c.topic, c.title, c.learn]
+			.filter((s) => s.trim())
+			.some((s) => store.known.some((k) => keyOf(k) === keyOf(s)));
+
 	const render = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
 		if (!card) {
@@ -422,7 +549,8 @@ export default function (pi: ExtensionAPI) {
 			const actions = new CardActions(tui, theme, (id) => runAction(ctx, id), () => region.invalidate());
 			actions.setBusy(cardBusy);
 			const box = new Container();
-			box.addChild(new Text(theme.fg("accent", theme.bold(`💡 You should know${c.title ? ": " + c.title : ""}`)), 1, 0));
+			const head = c.title ? `${c.tag}: ${c.title}` : c.tag;
+			box.addChild(new Text(theme.fg("accent", theme.bold(`💡 ${head}`)), 1, 0));
 			box.addChild(new Markdown(c.body, 1, 0, getMarkdownTheme()));
 			box.addChild(actions);
 			const bordered = new BorderedBox([box], (t: string) => theme.fg("accent", t), 1, 0);
@@ -446,9 +574,10 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/** Shared implementation for the card's clickable buttons and /ysk subcommands. */
-	const runAction = (ctx: ExtensionContext, action: ActionId) => {
+	const runAction = (ctx: ExtensionContext, action: ActionId | RewriteStyle) => {
 		switch (action) {
 			case "simpler":
+			case "less":
 			case "more": {
 				if (cardBusy) {
 					if (ctx.hasUI) ctx.ui.notify("Still re-explaining…", "info");
@@ -507,9 +636,9 @@ export default function (pi: ExtensionAPI) {
 			}
 			case "known":
 				if (card) {
-					store.known.push(card.topic || card.title);
-					saveStore(store);
-					if (ctx.hasUI) ctx.ui.notify(`Won't suggest "${card.topic || card.title}" again`, "info");
+					const label = card.topic || card.title || card.learn;
+					if (rememberTopic(store, label)) saveStore(store);
+					if (ctx.hasUI) ctx.ui.notify(`Won't suggest "${label}" again`, "info");
 				}
 				return show(ctx, null);
 			case "dismiss":
@@ -532,8 +661,8 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const out = await ask(ctx, OBSERVER_SYSTEM, observerUser(transcript, store.known), running.signal);
 			const c = parseCard(out);
-			if (c && store.known.some((k) => k.toLowerCase() === c.topic.toLowerCase())) {
-				debug(ctx, `skipped known topic: ${c.topic}`);
+			if (c && isKnown(c)) {
+				debug(ctx, `skipped known topic: ${c.topic || c.title}`);
 			} else if (c) {
 				show(ctx, c);
 			} else {
@@ -547,14 +676,14 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
-	const rewrite = async (ctx: ExtensionContext, style: "simpler" | "more") => {
+	const rewrite = async (ctx: ExtensionContext, style: RewriteStyle) => {
 		const c = card;
 		if (!c) return;
 		try {
 			const out = await ask(
 				ctx,
 				OBSERVER_SYSTEM,
-				`${observerUser(buildTranscript(ctx), [])}\n\nYou previously flagged this to the user:\nTitle: ${c.title}\n${c.body}\n\n${REWRITE_STYLE[style]} ${REWRITE_LANGUAGE} Keep the same topic. Reply with the same JSON shape and "show": true.`,
+				`${observerUser(buildTranscript(ctx), [])}\n\nYou previously flagged this to the person (tag: ${c.tag}):\nTitle: ${c.title}\n${c.body}\n\n${REWRITE_STYLE[style]} ${REWRITE_LANGUAGE} Keep the same topic and the same tag. Reply with the same JSON shape and "show": true.`,
 			);
 			const n = parseCard(out);
 			if (n) show(ctx, { ...n, topic: c.topic });
@@ -611,7 +740,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("ysk", {
-		description: "You should know: /ysk [simpler|more|chat|known|dismiss|on|off|status]",
+		description: "You should know: /ysk [simpler|less|more|chat|known|dismiss|on|off|status]",
 		handler: async (args, ctx) => {
 			const cmd = (args ?? "").trim().toLowerCase();
 			switch (cmd) {
@@ -619,6 +748,7 @@ export default function (pi: ExtensionAPI) {
 				case "check":
 					return check(ctx, true);
 				case "simpler":
+				case "less":
 				case "more":
 				case "chat":
 				case "known":
@@ -637,7 +767,7 @@ export default function (pi: ExtensionAPI) {
 					);
 				}
 				default:
-					return ctx.ui.notify("Usage: /ysk [simpler|more|chat|known|dismiss|on|off|status]", "warning");
+					return ctx.ui.notify("Usage: /ysk [simpler|less|more|chat|known|dismiss|on|off|status]", "warning");
 			}
 		},
 	});

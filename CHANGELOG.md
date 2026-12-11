@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.0.7] - 2026-12-11
+
+- Notes now carry one of two tags — `Heads up` (something in this session, its cost lands soon) or `You should know` (how the thing works, its cost lands later) — and the card's first line shows which. Judging the two kinds on their own terms is what stops a note from sitting in the middle of both and mattering in neither.
+- The observer prompt was rewritten around a bar it has to clear: a concrete consequence in the user's terms, survival a week with the conversation forgotten, real names instead of "the first option" / "as we discussed", no repeat of a choice the user already made, and no overlap with what the agent is about to say itself. It now ships worked GOOD/BAD examples with notes on why each one fails or works.
+- New `learn` field: one sentence saying what the note is about. It is a second handle for `/ysk known` and for spotting the same topic twice.
+- New `/ysk less` rewrite style (at most 45 words, single point); `simpler` is capped at 100 words and `more` at 160 instead of running open-ended.
+- `known` topics are de-duplicated case-insensitively and matched against the card's topic, title and learn line, so marking a topic known actually sticks.
+- Reply parsing no longer depends on a greedy regex: the observer's output is scanned for balanced JSON objects (last first) and code fences are tolerated, so prose containing a stray `}` no longer loses a card.
+
 ## [0.0.6] - 2026-12-07
 
 - `chat` now works outside the TUI: in RPC mode it fills the host's editor via fire-and-forget `setEditorText` (read-back is unavailable there); with no composer at all (json/print) it sends the card as a user message — matching Claude Code's "no composer" branch.

@@ -6,7 +6,7 @@ A side observer for [pi](https://github.com/earendil-works/pi). Every few turns 
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│  💡 You should know: silent fallback behavior            │
+│  💡 Heads up: silent fallback to a weaker model          │
 │  The agent retried with a different model after the      │
 │  first one timed out, so the diff you are reviewing was  │
 │  produced by a weaker model than you expect...           │
@@ -20,14 +20,12 @@ An independent reimplementation of the idea behind Claude Code's "You should kno
 
 ## What it flags
 
-The observer is prompted to surface exactly one thing, or stay silent:
+The observer is prompted to surface exactly one thing, or stay silent. Every note carries one of two tags, because the two kinds are judged differently:
 
-- a decision or tradeoff the agent made silently that you may not agree with
-- a result that is probably wrong, incomplete, or unverified although presented as done
-- a risk the change introduces (data loss, security, breaking behaviour, cost)
-- a concept the whole session depends on that you seem not to understand
+- **Heads up** — about what happened in this session: a decision the agent made quietly, a result that may be wrong or unverified although it was presented as finished, a number that will mislead you. The cost lands soon.
+- **You should know** — about how the thing you are working on actually works: a system, a design, an edge case that changes what you should do next. The cost is slower.
 
-It will not pick trivia, style nits, generic best practice, or things you clearly already know. Most checks end in silence — that's by design.
+To clear the bar a note needs a concrete consequence in your terms (money, an hour of work, a wrong number you would have shipped, a decision you are in the middle of); it has to still make sense a week from now with this conversation forgotten, using the real names — never "the first option" or "as we discussed"; and it has to be something the agent is not already about to say itself. Trivia, style nits, generic best practice, and anything you already explained are all rejected. Most checks end in silence — that's by design.
 
 ## Install
 
@@ -68,6 +66,7 @@ Manage it afterwards with the usual package commands: `pi list` shows installed 
 |---|---|
 | `/ysk` | check now |
 | `/ysk simpler` | re-explain the current card in simpler words |
+| `/ysk less` | cut it down to one line: what it is, one consequence, one choice |
 | `/ysk more` | re-explain with more detail and next steps |
 | `/ysk chat` | discuss the current card — hides it and pastes it into the input editor as a quote so you can add your question and send |
 | `/ysk known` | "I already know this" — hide it and never suggest the topic again |
@@ -89,6 +88,7 @@ The enabled flag and the list of topics you marked as known persist in `~/.pi/ag
 
 ## Design notes
 
+- **Two tags, one bar**: `Heads up` (something in this session, its cost lands soon) and `You should know` (how the thing works, its cost lands later) are judged separately, so a note never ends up in the middle of both and matters in neither. The prompt also carries worked GOOD/BAD examples, word caps per rewrite style, and a ban on names that will not mean anything a week later.
 - **Single display**: the card appears exactly once, as a widget floating above the editor — not duplicated into the scrollable transcript.
 - **Clickable**: the action row is a mouse region with per-button hit-testing and hover highlight (`selectedBg`), implemented on top of pi-tui's mouse dispatch; every button maps 1:1 to a `/ysk` subcommand so the keyboard path never diverges.
 - **Number-key shortcuts**: `1`–`5` trigger the buttons via `ctx.ui.onTerminalInput` — intercepted before the editor and only when the editor is empty, so typing digits in a prompt is untouched.
