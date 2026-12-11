@@ -45,6 +45,7 @@ const CHECK_EVERY = Math.max(1, Number(process.env.PI_YSK_EVERY) || 5);
 const CLEAR_AFTER_PROMPTS = 2;
 const MAX_TRANSCRIPT_CHARS = 80_000;
 const MAX_KNOWN = 200;
+const REQUEST_TIMEOUT_MS = 120_000;
 const DEBUG = ["1", "true", "yes", "on"].includes((process.env.PI_YSK_DEBUG ?? "").toLowerCase());
 
 type Card = { topic: string; title: string; body: string };
@@ -176,15 +177,22 @@ function pickModel(ctx: ExtensionContext): any {
 	return ctx.model;
 }
 
-async function ask(ctx: ExtensionContext, system: string, user: string, signal?: AbortSignal): Promise<string> {
+async function ask(ctx: ExtensionContext, system: string, user: string, signal: AbortSignal): Promise<string> {
 	const model = pickModel(ctx);
 	if (!model) throw new Error("no model available");
+	// A provider that never answers would otherwise keep its check or rewrite "running" forever.
+	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	const res = await ctx.modelRegistry.complete(
 		model,
 		{ systemPrompt: system, messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }] as any },
-		{ sessionId: uuidv7(), cacheRetention: "none", signal } as any,
+		{ sessionId: uuidv7(), cacheRetention: "none", signal: AbortSignal.any([signal, timeout]) } as any,
 	);
-	if ((res as any).stopReason === "error") throw new Error((res as any).errorMessage ?? "model error");
+	// An aborted request resolves (stopReason "aborted") instead of rejecting; never read it as "nothing to flag".
+	const stop = (res as any).stopReason;
+	if (stop === "aborted" || stop === "error") {
+		if (timeout.aborted && !signal.aborted) throw new Error(`no answer within ${REQUEST_TIMEOUT_MS / 1000}s`);
+		throw new Error((res as any).errorMessage ?? (stop === "aborted" ? "aborted" : "model error"));
+	}
 	return res.content
 		.filter((c: any) => c.type === "text")
 		.map((c: any) => c.text)
@@ -403,7 +411,7 @@ export default function (pi: ExtensionAPI) {
 	let turnsSinceCheck = 0;
 	let running: AbortController | null = null;
 	let lastCtx: ExtensionContext | null = null;
-	let cardBusy = false; // a rewrite (simpler/more) is in flight
+	let rewriting: AbortController | null = null; // a rewrite (simpler/more) is in flight
 	let unsubInput: (() => void) | null = null;
 
 	const debug = (ctx: ExtensionContext, msg: string) => {
@@ -420,7 +428,7 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setWidget(WIDGET, (tui: any, theme: any) => {
 			let region!: DisposableMouseRegion;
 			const actions = new CardActions(tui, theme, (id) => runAction(ctx, id), () => region.invalidate());
-			actions.setBusy(cardBusy);
+			actions.setBusy(rewriting !== null);
 			const box = new Container();
 			box.addChild(new Text(theme.fg("accent", theme.bold(`💡 You should know${c.title ? ": " + c.title : ""}`)), 1, 0));
 			box.addChild(new Markdown(c.body, 1, 0, getMarkdownTheme()));
@@ -440,6 +448,9 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const show = (ctx: ExtensionContext, c: Card | null) => {
+		// The card an in-flight rewrite belongs to is going away (dismissed, replaced, auto-cleared).
+		rewriting?.abort();
+		rewriting = null;
 		card = c;
 		promptsSinceShown = 0;
 		render(ctx);
@@ -450,7 +461,7 @@ export default function (pi: ExtensionAPI) {
 		switch (action) {
 			case "simpler":
 			case "more": {
-				if (cardBusy) {
+				if (rewriting) {
 					if (ctx.hasUI) ctx.ui.notify("Still re-explaining…", "info");
 					return;
 				}
@@ -458,12 +469,16 @@ export default function (pi: ExtensionAPI) {
 					if (ctx.hasUI) ctx.ui.notify("No card to re-explain", "info");
 					return;
 				}
-				cardBusy = true;
+				const ac = new AbortController();
+				rewriting = ac;
 				render(ctx); // swap the action row for "re-explaining…"
-				return rewrite(ctx, action).finally(() => {
-					cardBusy = false;
-					render(ctx); // restore buttons if the card is still up
-				});
+				return rewrite(ctx, action, ac.signal)
+					.finally(() => {
+						if (rewriting !== ac) return; // cancelled: whoever cancelled it owns the widget now
+						rewriting = null;
+						render(ctx); // show the rewritten card, or restore the buttons
+					})
+					.catch(() => {}); // click and number-key callers drop this promise; it must never reject
 			}
 			case "chat": {
 				if (!card) {
@@ -547,7 +562,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
-	const rewrite = async (ctx: ExtensionContext, style: "simpler" | "more") => {
+	const rewrite = async (ctx: ExtensionContext, style: "simpler" | "more", signal: AbortSignal) => {
 		const c = card;
 		if (!c) return;
 		try {
@@ -555,16 +570,25 @@ export default function (pi: ExtensionAPI) {
 				ctx,
 				OBSERVER_SYSTEM,
 				`${observerUser(buildTranscript(ctx), [])}\n\nYou previously flagged this to the user:\nTitle: ${c.title}\n${c.body}\n\n${REWRITE_STYLE[style]} ${REWRITE_LANGUAGE} Keep the same topic. Reply with the same JSON shape and "show": true.`,
+				signal,
 			);
+			// The answer outlived its card or its session: showing it would bring back a card the user closed.
+			if (signal.aborted || card !== c) return;
 			const n = parseCard(out);
-			if (n) show(ctx, { ...n, topic: c.topic });
+			if (n) {
+				card = { ...n, topic: c.topic }; // rendered by runAction once the busy state is cleared
+				promptsSinceShown = 0;
+			}
 		} catch (e: any) {
+			if (signal.aborted) return; // cancelled on purpose, and ctx may be stale after a session switch
 			if (ctx.hasUI) ctx.ui.notify(`You should know failed: ${e?.message ?? e}`, "warning");
 		}
 	};
 
 	pi.on("session_start", async (_e, ctx) => {
 		lastCtx = ctx;
+		rewriting?.abort();
+		rewriting = null;
 		card = null;
 		turnsSinceCheck = 0;
 		// Number keys pick card actions. They are consumed BEFORE the editor sees
@@ -573,7 +597,7 @@ export default function (pi: ExtensionAPI) {
 		unsubInput?.();
 		unsubInput = ctx.hasUI
 			? ctx.ui.onTerminalInput((data) => {
-					if (!card || cardBusy || data.length !== 1 || data < "1" || data > "5") return undefined;
+					if (!card || rewriting || data.length !== 1 || data < "1" || data > "5") return undefined;
 					if (ctx.ui.getEditorText().trim() !== "") return undefined;
 					runAction(ctx, ACTIONS[data.charCodeAt(0) - 49]!);
 					return { consume: true };
@@ -597,15 +621,14 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", async (e: any, ctx) => {
 		if (e.source !== "interactive" || !card) return { action: "continue" };
-		if (++promptsSinceShown >= CLEAR_AFTER_PROMPTS) {
-			card = null;
-			render(ctx);
-		}
+		if (++promptsSinceShown >= CLEAR_AFTER_PROMPTS) show(ctx, null);
 		return { action: "continue" };
 	});
 
 	pi.on("session_shutdown", async () => {
 		running?.abort();
+		rewriting?.abort();
+		rewriting = null;
 		unsubInput?.();
 		unsubInput = null;
 	});
