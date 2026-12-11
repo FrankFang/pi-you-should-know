@@ -475,7 +475,12 @@ export default function (pi: ExtensionAPI) {
 				// Drop the card into the editor as a markdown quote; the user edits/sends.
 				// setEditorText (not pasteToEditor) so the quote stays visible — paste would
 				// collapse it into a "[paste #N +M lines]" placeholder.
-				const ref = ["Tips from the you-should-know plugin:", ...(c.title ? [c.title] : []), ...c.body.split("\n")].map((l) => `> ${l}`.trimEnd()).join("\n");
+				// The editor stores CR/CRLF as LF and tabs as 4 spaces. Quote in that form up front, so a lone
+				// CR cannot start an unquoted line and the read-back check below compares like with like.
+				const ref = ["Tips from the you-should-know plugin:", ...(c.title ? [c.title] : []), ...c.body.split(/\r\n?|\n/)]
+					.map((l) => `> ${l}`.trimEnd())
+					.join("\n")
+					.replace(/\t/g, "    ");
 				if (ctx.mode === "tui") {
 					try {
 						const draft = ctx.ui.getEditorText();
