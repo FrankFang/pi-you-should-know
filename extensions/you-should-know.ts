@@ -16,16 +16,14 @@
 //   /ysk status        show settings and what you have said so far
 //
 // In fullscreen TUI mode the card's action row is also clickable, with hover
-// highlighting, and the digits on it (1 2 3 0) pick an action while the input
-// editor is empty (consumed before the editor sees them, so digits never land
-// in your text). The commands above are the keyboard fallback (and the only
-// option in regular mode, where the terminal owns the mouse).
+// highlighting. Two-digit shortcuts start in an empty editor. A lone digit
+// stays available to the main session. Commands also work via /ysk.
 //
-// The note has two lengths in one card. `1 more` expands the card in place — the
+// The note has two lengths in one card. `01 more` expands the card in place — the
 // fuller version was written by the observer in the same reply, so nothing is
 // re-generated and the editor never goes away (Claude Code's note behaves the
-// same way). While expanded the row becomes the ratings row (1 understood,
-// 2 chat, 3 not relevant, 4 not helpful, 0 dismiss); Esc or Backspace folds it
+// same way). While expanded the row becomes the ratings row (01 understood,
+// 02 chat, 03 not relevant, 04 not helpful, 00 dismiss); Esc or Backspace folds it
 // back to the short card.
 //
 // Env:
@@ -82,7 +80,7 @@ type RewriteStyle = "simpler" | "less";
 // `learn` is the one-sentence version of the note: what it is about. It is the
 // stable handle for "I already know this" and for spotting the same topic twice.
 // `body` is the note as the card shows it; `detail` is the fuller version the
-// observer writes in the same reply, so `1 more` has nothing to wait for.
+// observer writes in the same reply, so `01 more` has nothing to wait for.
 type Card = { tag: Tag; learn: string; topic: string; title: string; body: string; detail?: string };
 
 /** What the person chose on the expanded note. */
@@ -487,33 +485,28 @@ class BorderedBox implements Component {
 
 // ---------- card actions row ----------
 
-/** One button on a row: a digit, the id to dispatch, and what the row prints. */
+/** One button on a row: a shortcut, the id to dispatch, and what the row prints. */
 type Action = { key: string; id: ActionId; label: string };
 type ActionId = "more" | "known" | PageChoice;
 
-/**
- * The card's row. `1` expands the note to its fuller version, `2` blocks the
- * topic for good, `3` hands the note to the main session, `0` closes it — the
- * shape Claude Code's note uses, keeping the one action that is ours.
- */
 const CARD_ACTIONS: readonly Action[] = [
-	{ key: "1", id: "more", label: "more" },
-	{ key: "2", id: "known", label: "known" },
-	{ key: "3", id: "chat", label: "chat" },
-	{ key: "0", id: "dismiss", label: "dismiss" },
+	{ key: "01", id: "more", label: "more" },
+	{ key: "02", id: "known", label: "known" },
+	{ key: "03", id: "chat", label: "chat" },
+	{ key: "00", id: "dismiss", label: "dismiss" },
 ];
 
 /**
- * The row the same card shows once expanded. `1 more` never calls a model, so
+ * The row the same card shows once expanded. `01 more` never calls a model, so
  * the reader lands on the ratings directly, and the two rows never share a key
  * with a different meaning in the same state.
  */
 const PAGE_ACTIONS: readonly Action[] = [
-	{ key: "1", id: "understood", label: "understood" },
-	{ key: "2", id: "chat", label: "chat" },
-	{ key: "3", id: "notRelevant", label: "not relevant" },
-	{ key: "4", id: "notHelpful", label: "not helpful" },
-	{ key: "0", id: "dismiss", label: "dismiss" },
+	{ key: "01", id: "understood", label: "understood" },
+	{ key: "02", id: "chat", label: "chat" },
+	{ key: "03", id: "notRelevant", label: "not relevant" },
+	{ key: "04", id: "notHelpful", label: "not helpful" },
+	{ key: "00", id: "dismiss", label: "dismiss" },
 ];
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]; // same braille set as pi-tui's Loader
@@ -1003,29 +996,26 @@ export default function (pi: ExtensionAPI) {
 		turnsSinceCheck = 0;
 		lastCheckedStamp = "";
 		resetObserverSession();
-		// Number keys pick actions on whatever the card is showing. They are
-		// consumed BEFORE the editor sees them, but only while the editor is
-		// empty — a digit typed into text always lands as text.
 		unsubInput?.();
 		unsubInput = ctx.hasUI
 			? ctx.ui.onTerminalInput((data) => {
 					if (!card || cardBusy) return undefined;
-					const editorEmpty = ctx.ui.getEditorText().trim() === "";
+					const text = ctx.ui.getEditorText();
 					if (expanded) {
 						// Esc and Backspace fold the note back to its short form. Esc still
 						// aborts a running agent, so it is only ours while nothing runs.
 						const fold = data === "\x7f" || data === "\b" || (data === "\x1b" && !agentRunning);
-						if (fold && editorEmpty) {
+						if (fold && text.trim() === "") {
 							collapse(ctx);
 							return { consume: true };
 						}
-						const choice = PAGE_ACTIONS.find((a) => a.key === data);
-						if (!choice || !editorEmpty) return undefined;
-						void runAction(ctx, choice.id, card);
-						return { consume: true };
 					}
-					const hit = CARD_ACTIONS.find((a) => a.key === data);
-					if (!hit || !editorEmpty) return undefined;
+					// Let the editor hold the first digit so ordinary numbers need no timeout.
+					if (text !== "" && text !== "0") return undefined;
+					const actions = expanded ? PAGE_ACTIONS : CARD_ACTIONS;
+					const hit = actions.find((a) => a.key === text + data);
+					if (!hit) return undefined;
+					if (text) ctx.ui.setEditorText("");
 					void runAction(ctx, hit.id, card);
 					return { consume: true };
 				})

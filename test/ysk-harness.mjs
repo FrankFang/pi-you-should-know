@@ -1,6 +1,6 @@
 // Runtime harness for the you-should-know extension.
 // Drives the real extension through a fake pi + fake TUI context and asserts
-// the card's behaviour: `1 more` expands the note in place with no model call,
+// the card's behaviour: `01 more` expands the note in place with no model call,
 // the expanded row is the ratings row, Esc/Backspace fold back (but never while
 // an agent run could use Esc), a note that lands while expanded is parked, and
 // chat injection is fully sanitised.
@@ -116,22 +116,30 @@ try {
 	ok(typeof widget === "function", "check shows a card");
 	ok(screen().includes("BODY") && screen().includes("second"), "the card shows the short version");
 
-	// 2. `1 more` expands in place: no model call, no screen takeover
+	// 2. `01 more` expands in place: no model call, no screen takeover
 	const callsBefore = completeCalls;
+	ok(screen().includes("01 more") && screen().includes("00 dismiss"), "short card shows two-digit shortcuts");
+	for (const key of ["0", "1", "2", "3", "4", "123", "04", "9"]) {
+		ok(inputFn(key) === undefined, key + " passes through on the short card");
+	}
+	editorText = "draft0";
+	ok(inputFn("1") === undefined && editorText === "draft0", "drafts are untouched");
+	editorText = "0"; // simulate the editor inserting the first digit
+	ok(inputFn("5") === undefined, "05 remains ordinary input");
 	const open = inputFn("1");
-	ok(open && open.consume === true, "digit 1 is consumed while the card is up");
-	ok(editorText === "", "the digit never reaches the editor");
+	ok(open && open.consume === true, "01 is handled while the card is up");
+	ok(editorText === "", "the prefix is cleared");
 	await settle();
 	ok(completeCalls === callsBefore, "expanding calls no model (the fuller version was written up front)");
 	ok(customCalls === 0, "the note never replaces the editor via ctx.ui.custom()");
 	const expandedScreen = screen();
 	ok(expandedScreen.includes("FULLER TEXT"), "the expanded card shows the fuller version");
 	ok(!expandedScreen.includes("BODYline"), "the short version is replaced, not repeated");
-	ok(expandedScreen.includes("understood") && expandedScreen.includes("not relevant"), "the row becomes the ratings row");
+	ok(expandedScreen.includes("01 understood") && expandedScreen.includes("03 not relevant") && expandedScreen.includes("04 not helpful") && expandedScreen.includes("00 dismiss"), "the row becomes the ratings row");
 	ok(typeof widget === "function", "the editor keeps its card (no custom screen)");
 
 	// 3. keys the page does not use are left alone, digits are consumed
-	for (const key of ["j", "k", "\u001b[A", "5"]) {
+	for (const key of ["0", "1", "2", "3", "4", "9", "123", "j", "k", "\u001b[A", "5"]) {
 		ok(inputFn(key) === undefined, `key ${JSON.stringify(key)} is not swallowed`);
 	}
 
@@ -145,7 +153,7 @@ try {
 	ok(store().feedback.understood === 0 && store().feedback.notRelevant === 0, "folding records no rating");
 
 	// 5. a note that lands while expanded is parked, not swapped under the reader
-	inputFn("1");
+	inputFn("01");
 	await settle();
 	const widgetBefore = widget;
 	replies.push(card({ topic: "Bravo Topic", title: "Bravo title", body: "Bravo body", detail: "Bravo fuller" }));
@@ -154,8 +162,9 @@ try {
 
 	// 6. chat from the expanded card quotes the fuller version, sanitised
 	editorText = "";
+	editorText = "0";
 	const chat = inputFn("2");
-	ok(chat && chat.consume === true, "digit 2 on the ratings row starts a chat");
+	ok(chat && chat.consume === true, "02 on the ratings row starts a chat");
 	await settle();
 	const injected = editorText;
 	ok(injected.includes("Tips from the you-should-know plugin:"), "chat wrote the note into the editor");
@@ -174,10 +183,10 @@ try {
 	// 8. a rating from the expanded row closes the card and is counted.
 	// The digits only work on an empty editor, so clear the chat draft first.
 	editorText = "";
-	inputFn("1");
+	inputFn("01");
 	await settle();
 	ok(screen().includes("Bravo fuller"), "the parked note expands too");
-	inputFn("3"); // not relevant
+	inputFn("03"); // not relevant
 	await settle();
 	ok(widget === undefined, "a rating closes the card");
 	const after = store();
@@ -187,9 +196,16 @@ try {
 	// 9. a card without a fuller version still expands (falls back to the body)
 	replies.push(card({ topic: "Charlie Topic", title: "Charlie", body: "Charlie body" }));
 	await commands.ysk.handler("", ctx);
-	inputFn("1");
+	inputFn("01");
 	await settle();
 	ok(screen().includes("Charlie body"), "a note with no detail falls back to its body");
+	const region = widget(fakeTui, theme);
+	const lines = region.render(80);
+	const y = lines.findIndex((line) => line.includes("00 dismiss"));
+	const x = lines[y].indexOf("00 dismiss") + 4;
+	region.handleMouse({ type: "click", button: "left", x, y, width: 80, height: lines.length });
+	await settle();
+	ok(screen() === "", "clicking 00 dismiss closes the expanded card");
 } catch (e) {
 	errors.push(e);
 }

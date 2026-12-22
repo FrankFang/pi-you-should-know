@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.8] - 2026-12-22
+
+- Card shortcuts now start with `0` so single-digit replies and `123` reach the main conversation. Type `01` to expand or `00` to dismiss. The expanded card uses `01` through `04` and `00`.
+
 ## [0.0.7] - 2026-12-11
 
 - **`1 more` expands the note in place, and nothing waits for it.** The observer now writes both lengths in one reply — `body` (the card, under 120 words) and `detail` (the same note at up to 160 words, naming the real key, file or number and one surprising edge case) — so expanding is a repaint, not a request: no spinner, no second call, no wait. The note stays a widget above the editor; `ctx.ui.custom()` is deliberately unused, because it replaces the editor and the input box disappeared every time the note was opened.
